@@ -38,6 +38,7 @@ const fs = __importStar(require("node:fs"));
 const path = __importStar(require("node:path"));
 const node_child_process_1 = require("node:child_process");
 const common_1 = require("./common");
+const vault_1 = require("./vault");
 const filesystem_1 = require("./filesystem");
 // One-time conversion of a Bobbin 2.x project to Whyve. The legacy names below are
 // the conversion input, so this file (and its test) is the only place they remain.
@@ -83,8 +84,11 @@ function migrateProject(target, options = {}) {
     (0, common_1.check)(config.schema === LEGACY.schema || config.schema === CURRENT.schema, 'config_invalid', 'Unknown project configuration schema.', { schema: config.schema });
     (0, common_1.check)(typeof config.vault === 'string' && !!config.vault, 'config_invalid', 'Project configuration has no vault.');
     const vault = path.resolve(project, config.vault);
-    for (const root of new Set([project, vault]))
+    for (const root of new Set([project, vault])) {
+        if (exists(path.join(root, 'context/context.index.md')))
+            (0, vault_1.detectFormat)((0, filesystem_1.realDirectory)(root));
         (0, common_1.check)(!exists(path.join(root, LEGACY.runtime, 'transaction.json')), 'transaction_pending', 'An interrupted transaction journal exists. Recover it with the previous runtime before migrating.', { root }, common_1.EXIT.conflict);
+    }
     const steps = [];
     const backup = hasLegacy && !tracked(project, `${LEGACY.config}/config.json`) ? `${LEGACY.config}.bak-${(options.now ?? new Date()).toISOString().replace(/[:.]/g, '-')}` : null;
     if (backup)

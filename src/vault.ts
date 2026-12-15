@@ -1,7 +1,8 @@
+import { ACTIVE_ROOT_SCHEMA, minimumIndexVersion } from './index-format';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { check, fail, canonicalDigest, canonicalKey, compareText, requireId, scopesOverlap, sha256, strictJson, EXIT, WhyveError } from './common';
-import { bytes, contained, readText, utf8 } from './filesystem';
+import { bytes, canonicalFileName, contained, readText, utf8 } from './filesystem';
 import { MODEL, KINDS, spec, isKind } from './model';
 import { StoredRecord, parseRecordText, kindOf, computeFlags, isHostKey, sectionText } from './record';
 import { renderRow, parseRow, ParsedRow } from './index-row';
@@ -18,14 +19,18 @@ export const areaIndexPath = (kind: Kind) => `context/${kind}/${kind}.index.md`;
 const title = (kind: string) => kind[0].toUpperCase() + kind.slice(1);
 const escapeCatalog = (v: string) => v.replace(/[\\·\[\]]/g, '\\$&');
 
-export function detectFormat(root: string): Format {
+function rootMetadata(root: string): { format: Format; minimumVersion?: string; text?: string } {
     const raw = bytes(root, ROOT_INDEX);
-    if (!raw) return 'none';
-    const schema = /^schema: "([^"]+)"$/m.exec(utf8(raw).split('\n---\n')[0])?.[1];
-    if (schema === MODEL.root_index_schema) return 'v3';
-    if (schema === 'context-root-index/v1') return 'v2';
+    if (!raw) return { format: 'none' };
+    const text = utf8(raw), header = text.split('\n---\n')[0];
+    const schema = /^schema: "([^"]+)"$/m.exec(header)?.[1];
+    const minimumVersion = minimumIndexVersion(header, schema);
+    if (schema === MODEL.root_index_schema || schema === ACTIVE_ROOT_SCHEMA) return { format: 'v3', minimumVersion, text };
+    if (schema === 'context-root-index/v1') return { format: 'v2' };
     return fail('index_noncanonical', 'Unknown root index schema.', { schema }, EXIT.integrity);
 }
+export const detectFormat = (root: string): Format => rootMetadata(root).format;
+export const rootMinimumVersion = (root: string): string | undefined => rootMetadata(root).minimumVersion;
 
 // ------------------------------------------------------------------ v3 catalog files
 export const descriptorDigest = (kind: Kind) => canonicalDigest(spec(kind));
@@ -52,9 +57,9 @@ export function readProjections(root: string): string[] {
         'projections_invalid', 'index-projections.json must list at most eight unique namespace.name keys.', {}, EXIT.integrity);
     return [...value.keys].sort(compareText);
 }
-export function renderRoot(kinds: Kind[]): string {
+export function renderRoot(kinds: Kind[], minimumVersion?: string): string {
     const rows = [...kinds].sort(compareText).map(k => `- [${title(k)}](${k}/${k}.index.md) · ${k} · ${escapeCatalog(spec(k).summary)}`);
-    return ['---', `schema: ${JSON.stringify(MODEL.root_index_schema)}`, `protocol: ${JSON.stringify(MODEL.protocol)}`, 'summary: "Catalog of shared project context areas"', '---', '', '# Context', '', '## Areas',
+    return ['---', `schema: ${JSON.stringify(minimumVersion ? ACTIVE_ROOT_SCHEMA : MODEL.root_index_schema)}`, `protocol: ${JSON.stringify(MODEL.protocol)}`, ...(minimumVersion ? [`min_whyve_version: ${JSON.stringify(minimumVersion)}`] : []), 'summary: "Catalog of shared project context areas"', '---', '', '# Context', '', '## Areas',
         '<!-- BEGIN CONTEXT GENERATED:areas -->', ...rows, '<!-- END CONTEXT GENERATED:areas -->', ''].join('\n');
 }
 export function rootKinds(text: string): Kind[] {
@@ -101,7 +106,7 @@ export function listRecordPaths(root: string, kind: Kind): string[] {
         for (const item of fs.readdirSync(target, { withFileTypes: true })) {
             if (!item.name.endsWith('.md') || item.name.endsWith('.index.md')) continue;
             check(item.isFile() && !item.isSymbolicLink(), 'path_unsafe', 'Records must be regular files.', { path: directory + '/' + item.name }, EXIT.integrity);
-            out.push(directory + '/' + item.name);
+            out.push(directory + '/' + canonicalFileName(target, item.name));
         }
     }
     return out.sort(compareText);
@@ -134,6 +139,7 @@ export function rowOf(loaded: Loaded, projections: string[] = []): Row {
 /** One consistent view of a vault. v2 vaults are read through the compatibility mapping and are never written. */
 export class VaultView {
     readonly format: Format;
+    readonly minimumVersion?: string;
     readonly kinds: Kind[];
     readonly projections: string[];
     private readonly legacy: LegacyArea[] = [];
@@ -141,7 +147,9 @@ export class VaultView {
     readonly outdated: Kind[] = [];
     /** `repair` reads a v3 vault whose registry or root index is damaged, using the given kinds. */
     constructor(readonly root: string, repair?: { kinds: Kind[] }) {
-        this.format = detectFormat(root);
+        const metadata = rootMetadata(root);
+        this.format = metadata.format;
+        this.minimumVersion = metadata.minimumVersion;
         check(this.format !== 'none', 'context_root_missing', 'Context root index is missing. Initialize Whyve first ($whyve:init in Codex, /whyve:init in Claude Code, or whyve init).', { path: ROOT_INDEX }, EXIT.notFound);
         if (this.format === 'v3' && repair) {
             this.kinds = [...repair.kinds].sort(compareText);
@@ -152,7 +160,7 @@ export class VaultView {
             this.kinds = registry.kinds;
             this.outdated = registry.outdated;
             this.registryDigest = registry.digest;
-            const listed = rootKinds(readText(root, ROOT_INDEX));
+            const listed = rootKinds(metadata.text!);
             check(listed.join() === this.kinds.join(), 'index_stale', 'Root index areas differ from the owner registry. Run refresh --fix (whyve refresh --fix, or context_cli.mjs refresh --fix in the plugin).', {}, EXIT.integrity);
         }
         else {
@@ -180,7 +188,10 @@ export class VaultView {
     }
     load(relative: string, kind: Kind): Loaded {
         const content = readText(this.root, relative);
-        return this.format === 'v3' ? loadV3(relative, content, kind) : loadV2(relative, content, this.legacyArea(kind));
+        if (this.format === 'v2') return loadV2(relative, content, this.legacyArea(kind));
+        const directory = path.posix.dirname(relative);
+        const name = canonicalFileName(path.join(this.root, directory), path.posix.basename(relative));
+        return loadV3(directory + '/' + name, content, kind);
     }
     paths(kind: Kind): string[] { return this.format === 'v3' ? listRecordPaths(this.root, kind) : legacyPaths(this.root, kind); }
     /** Every record of the selected kinds, with pending changes overlaid (null deletes). */

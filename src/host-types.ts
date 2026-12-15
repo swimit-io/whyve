@@ -27,6 +27,7 @@ export type BodyValue = string | string[];
 export type KindBody = Record<string, BodyValue>;
 
 export interface RecordInput {
+    indexKeys?: string[];
     kind: Kind;
     title: string;
     scope: string;
@@ -40,6 +41,7 @@ export interface RecordInput {
     headers?: Record<string, HeaderValue>;
 }
 export interface RecordPatch {
+    indexKeys?: string[];
     title?: string;
     summary?: string;
     keywords?: string[];
@@ -51,10 +53,21 @@ export interface RecordPatch {
     sources?: { add?: SourceEntry[]; remove?: SourceEntry[] } | { replace: SourceEntry[] };
     headers?: { set?: Record<string, HeaderValue>; unset?: string[] };
 }
+export interface IndexChanges {
+    indexOps?: IndexOp[];
+    indexActor?: string;
+    catalogDigest?: Digest;
+}
+export type IndexOp =
+    | { action: 'index_create'; indexKey: string; name: string; aliases?: string[]; summary: string; scopeBody: string }
+    | { action: 'index_update'; indexKey: string; patch: { name?: string; summary?: string; scopeBody?: string; aliases?: { add?: string[]; remove?: string[] } } };
+export type IndexMutation = { action: 'index'; indexOps: IndexOp[]; indexActor: string; catalogDigest: Digest };
+export interface IndexCatalogItem { index_key: string; name: string; aliases: string[]; summary: string; neighbors: { key: string; note: string }[] }
+export interface IndexCatalog { items: IndexCatalogItem[]; catalogDigest: Digest }
 export type Mutation =
-    | { action: 'capture'; record: RecordInput; id?: string }
-    | { action: 'update'; id: string; expectedDigest: Digest; patch: RecordPatch }
-    | { action: 'supersede'; id: string; expectedDigest: Digest; successor: RecordInput; reason: string; successorId?: string }
+    | IndexChanges & { action: 'capture'; record: RecordInput; id?: string }
+    | IndexChanges & { action: 'update'; id: string; expectedDigest: Digest; patch: RecordPatch }
+    | IndexChanges & { action: 'supersede'; id: string; expectedDigest: Digest; successor: RecordInput; reason: string; successorId?: string }
     | { action: 'retire'; id: string; expectedDigest: Digest; reason: string; note?: string; sources?: SourceEntry[] }
     | { action: 'discard'; id: string; expectedDigest: Digest }
     | { action: 'rename'; id: string; expectedDigest: Digest; title?: string };
@@ -83,6 +96,8 @@ export interface ListFilters {
     headers?: { conditions: HeaderCondition[]; match?: 'all' | 'any' };
 }
 export interface ListOptions extends ListFilters, PageOptions {
+    indexKeys?: string[];
+    match?: "all" | "any";
     order?: 'default' | 'recent';
     /** Tolerant listing skips an invalid area index and reports partial coverage. */
     strictIndex?: boolean;
@@ -104,6 +119,10 @@ export interface RowFields {
 }
 export interface Row { fields: RowFields; rawLine: string }
 export interface Coverage {
+    indexKeys?: string[];
+    match?: "all" | "any";
+    unindexedCount?: number;
+    unqueriedIndexKeys?: string[];
     requestedFilters: string[];
     queriedKinds: Kind[];
     unqueried: { kind: string; reason: 'not_requested' | 'feature_disabled' | 'area_unavailable' | 'index_invalid' }[];
@@ -123,7 +142,7 @@ export interface RowPage {
     indexDigest: Digest;
     selectionDigest: Digest;
     nextCursor: Cursor | null;
-    warnings: { code: string; kind?: string; id?: string }[];
+    warnings: { code: string; kind?: string; id?: string; indexKey?: string }[];
 }
 export interface HeaderSearchOptions extends ListFilters, PageOptions {
     headers: { conditions: HeaderCondition[]; match?: 'all' | 'any' };
@@ -150,6 +169,7 @@ export interface ReadOptions {
     raw?: boolean;
 }
 export interface RecordRead {
+    indexKeys: string[];
     schema: 'whyve-record/v3';
     format: 'context-common/v3' | 'context-common/v2';
     id: string;
@@ -272,6 +292,23 @@ export type PrepareResult = Prepared | NeedsApproval | NeedsReview | NeedsArchiv
 export type PrepareRequest =
     | { mutation: Mutation; authorization: Authorization; comparison?: ComparisonReceipt; semanticReview?: SemanticReview }
     | { preparedHandle: string; authorization: Authorization };
+export interface IndexPreview {
+    status: 'prepared' | 'needs_approval';
+    handle: `iprep_${string}`;
+    action: 'index';
+    indexKeys: string[];
+    preview: { files: PreviewFile[] };
+    reason?: string;
+}
+export interface IndexPrepareRequest { mutation: IndexMutation; authorization: Authorization }
+export interface IndexWriteReceipt {
+    status: 'applied' | 'already_applied';
+    handle: string;
+    indexKeys: string[];
+    catalogDigest: Digest;
+    changedPaths: string[];
+    authorization: WriteReceipt['authorization'];
+}
 export interface WriteReceipt {
     status: 'applied' | 'already_applied';
     handle: string;
@@ -310,6 +347,10 @@ export interface WhyveHost {
     checkSlot(record: RecordInput, options?: PageOptions & { existingId?: string; supersedeId?: string }): Promise<SlotPage>;
     validateReadReceipt(receipt: ComparisonReceipt): Promise<{ valid: boolean; stale: string[] }>;
     compare(request: CompareRequest): Promise<ComparisonPage>;
+    catalog(): Promise<IndexCatalog>;
+    applyIndex(handle: string): Promise<IndexWriteReceipt>;
+    prepare(request: IndexPrepareRequest): Promise<IndexPreview>;
+    prepare(request: { preparedHandle: `iprep_${string}`; authorization: Authorization }): Promise<IndexPreview>;
     prepare(request: PrepareRequest): Promise<PrepareResult>;
     apply(handle: string): Promise<WriteReceipt>;
 }

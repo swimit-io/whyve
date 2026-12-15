@@ -11,6 +11,8 @@ export interface FilesystemOptions {
 export declare function realDirectory(value: string): string;
 export declare function identity(root: string): ObjectValue;
 export declare function contained(root: string, relative: string): string;
+/** Use NFC only if both spellings address the same directory entry. */
+export declare function canonicalFileName(directory: string, name: string): string;
 export declare function bytes(root: string, relative: string, maximum?: number): Buffer | null;
 export declare function utf8(raw: Buffer): string;
 export declare function readText(root: string, relative: string): string;

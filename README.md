@@ -133,3 +133,7 @@ Whyve is open source under Apache-2.0 and is built and maintained by one person.
 - Record format: [docs/record-model.md](docs/record-model.md)
 - Compatibility: [docs/compatibility.md](docs/compatibility.md)
 - Changes by version: [CHANGELOG.md](CHANGELOG.md); upgrading: [MIGRATION.md](MIGRATION.md)
+
+## Semantic index discovery
+
+Run `whyve catalog`, match the question to existing keys by name, alias and scope, then use `whyve list --index-key content --index-key revenue-model --match all` and `whyve read ID`. Use exact filters to recover unassigned records. The first successful semantic index write activates the shared vault’s minimum Whyve version of **0.4.0**. See the [Node API](docs/node-api.md#semantic-index).

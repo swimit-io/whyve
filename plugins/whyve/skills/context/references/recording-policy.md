@@ -120,3 +120,34 @@ compare-and-swap on every touched file and atomic, journaled writes.
 For SNAP, a user's chosen `auto` or `adaptive` mode is a standing handoff
 request; it still requires unfinished work and is never a request to execute the
 SNAP's next steps.
+
+### Assign semantic index keys
+
+Use `catalog` to obtain the complete vocabulary and its `catalogDigest`.
+Choose keys from names, aliases and summaries based on meaning. Read the relevant
+record bodies before making a semantic judgment. Reuse an existing key for a
+synonym. Assign a new key only when no existing node fits.
+
+Set `record.indexKeys` for capture, `successor.indexKeys` for supersede or
+`patch.indexKeys` for update. To create a needed node in the same write, attach
+`indexOps`, `indexActor` (the host role ID or an explicit standalone caller ID),
+and the latest `catalogDigest` to the mutation:
+
+```json
+{
+  "indexOps": [{"action":"index_create","indexKey":"revenue-model","name":"Revenue model","aliases":["Business model"],"summary":"How this product earns revenue.","scopeBody":"Revenue sources and the rules for collecting and sharing revenue."}],
+  "indexActor": "agent/clerk",
+  "catalogDigest": "<value from catalog>"
+}
+```
+
+Keep the existing `compare` → `prepare --input -` → `apply HANDLE` flow and
+record approval. Same-node records are optional recall candidates. The approval
+decision covers the record and attached operations together. If the catalog or a
+target node changes, read the latest catalog and prepare again.
+
+For a node-only operation, use `mutation.action: "index"` with the same three
+fields. For example, `{"action":"index_update","indexKey":"revenue-model","patch":{"aliases":{"add":["Revenue structure"]}}}`
+adds an alias. Supply `--policy-decision record --policy-reason "..."` for
+automatic node-only maintenance, including in explicit mode. Pass the returned
+`iprep_` handle to `apply`. Node-only `ask` holds the frozen preview for user approval.

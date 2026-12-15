@@ -37,6 +37,7 @@ exports.Filesystem = exports.JOURNAL_MAX_BYTES = exports.JOURNAL_MAX_ENTRIES = v
 exports.realDirectory = realDirectory;
 exports.identity = identity;
 exports.contained = contained;
+exports.canonicalFileName = canonicalFileName;
 exports.bytes = bytes;
 exports.utf8 = utf8;
 exports.readText = readText;
@@ -80,6 +81,17 @@ function contained(root, relative) {
         }
     }
     return current;
+}
+/** Use NFC only if both spellings address the same directory entry. */
+function canonicalFileName(directory, name) {
+    const normalized = (0, common_1.nfc)(name);
+    if (normalized === name)
+        return name;
+    const canonical = fs.lstatSync(path.join(directory, normalized), { throwIfNoEntry: false });
+    if (!canonical?.isFile() || canonical.nlink !== 1)
+        return name;
+    const actual = fs.lstatSync(path.join(directory, name), { throwIfNoEntry: false });
+    return actual?.dev === canonical.dev && actual.ino === canonical.ino ? normalized : name;
 }
 function bytes(root, relative, maximum = 16 * 1024 * 1024) {
     const target = contained(root, relative);
@@ -159,6 +171,7 @@ function atomicWrite(root, relative, content, mode = 0o600) {
 }
 function digestOrNull(root, relative) { const value = bytes(root, relative); return value === null ? null : (0, common_1.sha256)(value); }
 const JOURNAL = '.whyve-runtime/transaction.json';
+const transactionPath = (relative) => !relative.startsWith('.whyve-runtime/') || /^\.whyve-runtime\/prepared\/i?prep_[0-9a-f]{32}\.json$/.test(relative);
 /** Recovery reads at most this journal; transaction() refuses anything larger so a crash never locks the vault. */
 exports.JOURNAL_MAX_ENTRIES = 8192;
 exports.JOURNAL_MAX_BYTES = 64 * 1024 * 1024;
@@ -342,7 +355,7 @@ class Filesystem {
         (0, common_1.check)(journal.digest === (0, common_1.canonicalDigest)({ schema: journal.schema, identity: journal.identity, entries: journal.entries }), 'journal_invalid', 'Transaction journal digest differs.', {}, common_1.EXIT.integrity);
         (0, common_1.check)(new Set(journal.entries.map(i => i.path)).size === journal.entries.length, 'journal_invalid', 'Journal contains duplicate paths.');
         for (const item of journal.entries) {
-            (0, common_1.check)(typeof item.path === 'string' && item.path !== JOURNAL && !item.path.startsWith('.whyve-runtime/'), 'journal_invalid', 'Journal cannot mutate runtime state.');
+            (0, common_1.check)(typeof item.path === 'string' && transactionPath(item.path), 'journal_invalid', 'Journal cannot mutate runtime state.');
             contained(this.root, item.path);
             (0, common_1.check)(Number.isSafeInteger(item.mode) && item.mode >= 0 && item.mode <= 0o777 && [item.before, item.after].every(v => v === null || (typeof v === 'string' && Buffer.from(v, 'base64').toString('base64') === v)), 'journal_invalid', 'Journal bytes or permissions are invalid.');
         }
@@ -357,7 +370,7 @@ class Filesystem {
         (0, common_1.check)(new Set(changes.map(x => x.path)).size === changes.length, 'plan_invalid', 'A transaction cannot write a path twice.');
         const entries = [];
         for (const change of changes) {
-            (0, common_1.check)(change.path !== JOURNAL && !change.path.startsWith('.whyve-runtime/'), 'path_escape', 'Runtime files cannot be operation targets.');
+            (0, common_1.check)(transactionPath(change.path), 'path_escape', 'Runtime files cannot be operation targets.');
             const before = bytes(this.root, change.path);
             (0, common_1.check)((before === null ? null : (0, common_1.sha256)(before)) === change.expected, 'stale_input', 'Target content changed after preview.', { path: change.path }, common_1.EXIT.conflict);
             if (before?.equals(change.content ?? Buffer.alloc(0)) && change.content !== null)

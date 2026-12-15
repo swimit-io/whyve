@@ -35,3 +35,7 @@ The recording mode governs when Whyve asks before saving; it does not authorize 
 ## Help and license
 
 For setup trouble, check Node.js and rerun init (`$whyve:init` or `/whyve:init`) from the intended project. Report bugs through [GitHub issues](https://github.com/swimit-io/whyve/issues), and report vulnerabilities through [private security reporting](https://github.com/swimit-io/whyve/security/advisories/new). Whyve is licensed under [Apache-2.0](https://github.com/swimit-io/whyve/blob/main/LICENSE).
+
+## Semantic index discovery
+
+Use the context skill’s `catalog`, `list --index-key`, and `read` flow. The catalog exposes names, aliases and scope summaries. The agent chooses the keys, and Whyve validates the assignments and writes the projections. The first successful semantic write marks the shared vault as requiring Whyve 0.4.0 or later.

@@ -120,6 +120,14 @@
             "class": "D",
             "max": 40,
             "rule": "Present only when a section is framed."
+        },
+        {
+            "key": "index_keys",
+            "type": "string_list",
+            "class": "S",
+            "max_items": 16,
+            "max_item_chars": 64,
+            "rule": "Sorted unique semantic index keys. Omitted or empty means unassigned."
         }
     ],
     "kinds": {

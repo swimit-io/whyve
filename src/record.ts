@@ -1,3 +1,4 @@
+import { indexKeys } from './index-format';
 import { check, fail, codepoints, canonicalScope, canonicalKey, compareText, requireId, timestamp, date, nfc, normalizedKey, sha256, EXIT } from './common';
 import { MODEL, KINDS, LIMITS, spec, isKind, STRUCTURAL_FLAGS, FLAG_MESSAGES, MANAGED_RELATIONS, HeaderSpec, SectionSpec } from './model';
 import type { Kind, HeaderValue, SourceEntry, QualityFlag, RecordInput, Authorization, BodyValue } from './host-types';
@@ -78,6 +79,7 @@ function validateHostHeaders(headers: Record<string, HeaderValue>): void {
     check(total <= LIMITS.custom_header_bytes, 'custom_header_invalid', `Host headers exceed ${LIMITS.custom_header_bytes} bytes.`, { bytes: total });
 }
 export function validateHeaders(headers: Record<string, HeaderValue>): Kind {
+    if (headers.index_keys !== undefined) indexKeys(headers.index_keys, true);
     const kind = headers.kind;
     check(isKind(kind), 'schema_invalid', 'Header kind is missing or unknown.', { field: 'kind' });
     const specs = headerSpecs(kind), known = new Set(specs.map(s => s.key));
@@ -140,18 +142,24 @@ export const sameSource = (a: SourceEntry, b: SourceEntry) => a.relation === b.r
 // ---------------------------------------------------------------- parse
 interface HeaderBlock { headers: Record<string, HeaderValue>; lines: string[]; closing: number }
 export function parseHeaderBlock(text: string): HeaderBlock {
+    return parseHeaders<HeaderValue>(text, () => false);
+}
+export function parseIndexNodeHeaders(text: string) {
+    return parseHeaders<unknown>(text, key => key === 'neighbors');
+}
+function parseHeaders<T>(text: string, allowsObjects: (key: string) => boolean): { headers: Record<string, T>; lines: string[]; closing: number } {
     check(!text.startsWith('﻿'), 'header_invalid', 'UTF-8 BOM is not supported.');
     check(!text.includes('\r'), 'header_invalid', 'Stored records must use LF newlines.');
     const lines = text.split('\n'), closing = lines.indexOf('---', 1);
     check(lines[0] === '---' && closing > 0, 'header_invalid', 'Header delimiters are required.');
     check(utf8Bytes(lines.slice(0, closing + 1).join('\n') + '\n') <= LIMITS.header_bytes, 'header_too_large', `Header block exceeds ${LIMITS.header_bytes} bytes.`);
-    const headers: Record<string, HeaderValue> = {};
+    const headers: Record<string, T> = {};
     for (const line of lines.slice(1, closing)) {
         const split = line.indexOf(': '), key = line.slice(0, split), raw = line.slice(split + 2);
         check(split > 0 && (RESERVED_KEY.test(key) || isHostKey(key)) && !Object.hasOwn(headers, key), 'header_invalid', 'Invalid or duplicate header key.', { key: key.slice(0, 100) });
         let value: unknown;
         try { value = JSON.parse(raw); } catch { fail('header_invalid', 'Header value must be compact JSON.', { key }); }
-        check((typeof value === 'string' || (Array.isArray(value) && value.every(v => typeof v === 'string'))) && JSON.stringify(value) === raw, 'header_invalid', 'Header values must be compact JSON strings or arrays of strings.', { key });
+        check((typeof value === 'string' || (Array.isArray(value) && (allowsObjects(key) || value.every(v => typeof v === 'string')))) && JSON.stringify(value) === raw, 'header_invalid', 'Header values must be compact JSON strings or arrays of strings.', { key });
         Object.defineProperty(headers, key, { value, enumerable: true, writable: true, configurable: true });
     }
     return { headers, lines, closing };
@@ -304,7 +312,7 @@ export function deriveSummary(text: string, title: string): string {
     const collapsed = line.replace(/\s+/g, ' ');
     return codepoints(collapsed) <= 280 ? collapsed : [...collapsed].slice(0, 279).join('') + '…';
 }
-const INPUT_FIELDS = ['kind', 'title', 'scope', 'key', 'summary', 'keywords', 'tags', 'body', 'sources', 'headers'];
+const INPUT_FIELDS = ['kind', 'title', 'scope', 'key', 'summary', 'keywords', 'tags', 'body', 'sources', 'headers', 'indexKeys'];
 export interface BuildOptions { id: string; now: string; authorization: Authorization }
 export function authorizationSources(authorization: Authorization): SourceEntry[] {
     if (authorization.source === 'policy') return [{ relation: 'authorization', ref: 'policy', note: [...authorization.reason.replace(/\s+/g, ' ').trim()].slice(0, 500).join('').trim() || 'policy' }];
@@ -367,6 +375,10 @@ export function recordFromInput(input: RecordInput, options: BuildOptions): Stor
     }
     else check(input.key === undefined, 'key_invalid', `${kind} records do not take a key; omit key.`);
     if (input.keywords?.length) headers.keywords = input.keywords;
+    if (input.indexKeys !== undefined) {
+        const keys = indexKeys(input.indexKeys);
+        if (keys.length) headers.index_keys = keys;
+    }
     if (input.tags?.length) headers.tags = input.tags;
     headers.created_at = options.now;
     if (derived) headers.quality_flags = ['summary_derived'];

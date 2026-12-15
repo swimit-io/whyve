@@ -9,7 +9,8 @@ export declare const REGISTRY = ".whyve/owners/registry.json";
 export declare const PROJECTIONS = ".whyve/index-projections.json";
 export type Format = 'v3' | 'v2' | 'none';
 export declare const areaIndexPath: (kind: Kind) => string;
-export declare function detectFormat(root: string): Format;
+export declare const detectFormat: (root: string) => Format;
+export declare const rootMinimumVersion: (root: string) => string | undefined;
 export declare const descriptorDigest: (kind: Kind) => string;
 export declare function renderRegistry(kinds: Kind[]): string;
 export interface Registry {
@@ -19,7 +20,7 @@ export interface Registry {
 }
 export declare function readRegistry(root: string): Registry;
 export declare function readProjections(root: string): string[];
-export declare function renderRoot(kinds: Kind[]): string;
+export declare function renderRoot(kinds: Kind[], minimumVersion?: string): string;
 export declare function rootKinds(text: string): Kind[];
 export declare function emptyArea(kind: Kind): string;
 export declare function parseArea(text: string, kind: Kind): {
@@ -48,6 +49,7 @@ export declare function rowOf(loaded: Loaded, projections?: string[]): Row;
 export declare class VaultView {
     readonly root: string;
     readonly format: Format;
+    readonly minimumVersion?: string;
     readonly kinds: Kind[];
     readonly projections: string[];
     private readonly legacy;

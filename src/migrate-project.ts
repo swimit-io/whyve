@@ -2,6 +2,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { ObjectValue, check, contracts, strictJson, EXIT } from './common';
+import { detectFormat } from './vault';
 import { atomicWrite, realDirectory } from './filesystem';
 
 // One-time conversion of a Bobbin 2.x project to Whyve. The legacy names below are
@@ -49,8 +50,10 @@ export function migrateProject(target: string, options: { dryRun?: boolean; now?
     check(config.schema === LEGACY.schema || config.schema === CURRENT.schema, 'config_invalid', 'Unknown project configuration schema.', { schema: config.schema });
     check(typeof config.vault === 'string' && !!config.vault, 'config_invalid', 'Project configuration has no vault.');
     const vault = path.resolve(project, config.vault);
-    for (const root of new Set([project, vault]))
+    for (const root of new Set([project, vault])) {
+        if (exists(path.join(root, 'context/context.index.md'))) detectFormat(realDirectory(root));
         check(!exists(path.join(root, LEGACY.runtime, 'transaction.json')), 'transaction_pending', 'An interrupted transaction journal exists. Recover it with the previous runtime before migrating.', { root }, EXIT.conflict);
+    }
 
     const steps: Step[] = [];
     const backup = hasLegacy && !tracked(project, `${LEGACY.config}/config.json`) ? `${LEGACY.config}.bak-${(options.now ?? new Date()).toISOString().replace(/[:.]/g, '-')}` : null;

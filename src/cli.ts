@@ -9,13 +9,13 @@ import { migrateFormat } from './migrate-format';
 import type { Authorization, HeaderCondition, ListOptions } from './host-types';
 
 const BOOLEAN = new Set(['json', 'help', 'approved', 'apply', 'fix', 'dry-run', 'raw', 'include-history', 'confirm-legacy-stopped', 'strict-index']);
-const REPEATED = new Set(['kind', 'keyword', 'id', 'section', 'header', 'header-contains', 'header-regex', 'reference', 'select']);
-const VALUES = new Set(['vault', 'project', 'input', 'state', 'scope', 'scope-match', 'key', 'keyword-match', 'text', 'order', 'limit', 'cursor', 'max-bytes', 'features', 'approval-mode', 'host', 'policy-decision', 'policy-reason', 'meaning', 'lock-timeout-ms', 'to-format', 'plan-dir', 'apply-plan', 'rollback-plan', 'ref-headers', 'created-from', 'created-to', 'updated-from', 'updated-to', ...REPEATED]);
+const REPEATED = new Set(['index-key', 'kind', 'keyword', 'id', 'section', 'header', 'header-contains', 'header-regex', 'reference', 'select']);
+const VALUES = new Set(['match', 'vault', 'project', 'input', 'state', 'scope', 'scope-match', 'key', 'keyword-match', 'text', 'order', 'limit', 'cursor', 'max-bytes', 'features', 'approval-mode', 'host', 'policy-decision', 'policy-reason', 'meaning', 'lock-timeout-ms', 'to-format', 'plan-dir', 'apply-plan', 'rollback-plan', 'ref-headers', 'created-from', 'created-to', 'updated-from', 'updated-to', ...REPEATED]);
 const USAGE = `whyve ${VERSION} (${PROTOCOL})
-  status | capabilities | settings | schema [KIND]
+  status | capabilities | settings | schema [KIND] | catalog
   init [--features decision,intent] [--approval-mode explicit|auto|adaptive] [--host codex|claude-code]
   list [--input FILE|-] [--kind K]... [--state current|history|all] [--scope S [--scope-match exact|ancestor|descendant|overlap]]
-       [--key K] [--keyword W]... [--keyword-match all|any] [--id ID]... [--text T] [--header KEY=VALUE]...
+       [--index-key KEY]... [--match all|any] [--key K] [--keyword W]... [--keyword-match all|any] [--id ID]... [--text T] [--header KEY=VALUE]...
        [--header-contains KEY=VALUE]... [--header-regex KEY=PATTERN]... [--order recent] [--limit N] [--cursor C]
   search-headers [same filters] --header... [--select KEY|NS.*]...
   read ID [--section NAME]... [--max-bytes N] [--cursor C] [--raw]
@@ -77,7 +77,7 @@ function listOptions(flags: ObjectValue, defaultKind?: string): ListOptions & Ob
     const kinds = flags.kind ?? (defaultKind && !base.kinds ? [defaultKind] : undefined);
     const range = (from: string, to: string) => flags[from] || flags[to] ? { ...(flags[from] ? { from: flags[from] } : {}), ...(flags[to] ? { to: flags[to] } : {}) } : undefined;
     const extra: ObjectValue = {
-        kinds, state: flags.state ?? (flags['include-history'] ? 'all' : undefined), scope: flags.scope ? { value: flags.scope, ...(flags['scope-match'] ? { match: flags['scope-match'] } : {}) } : undefined,
+        indexKeys: flags['index-key'], match: flags.match, kinds, state: flags.state ?? (flags['include-history'] ? 'all' : undefined), scope: flags.scope ? { value: flags.scope, ...(flags['scope-match'] ? { match: flags['scope-match'] } : {}) } : undefined,
         key: flags.key, keywords: flags.keyword ? { values: flags.keyword, ...(flags['keyword-match'] ? { match: flags['keyword-match'] } : {}) } : undefined, ids: flags.id, textContains: flags.text,
         headers: headerConditions(flags), created: range('created-from', 'created-to'), updated: range('updated-from', 'updated-to'), order: flags.order, limit: int(flags.limit, 'limit'), cursor: flags.cursor,
         strictIndex: flags['strict-index'] ? true : undefined, select: flags.select,
@@ -128,6 +128,7 @@ export async function runCli(argv: string[]): Promise<number> {
                 result = await whyve.initialize({ features: selected as any, approvalMode: flags['approval-mode'], host: flags.host });
                 break;
             }
+            case 'catalog': result = await whyve.catalog(); break;
             case 'list': result = await whyve.list(listOptions(flags, defaultKind)); break;
             case 'search-headers': result = await whyve.searchHeaders(listOptions(flags, defaultKind) as any); break;
             case 'read': result = await whyve.read(positional[0], { ...(flags.section ? { sections: flags.section } : {}), maxBytes: int(flags['max-bytes'], 'max-bytes'), cursor: flags.cursor, raw: flags.raw }); break;
@@ -137,10 +138,10 @@ export async function runCli(argv: string[]): Promise<number> {
                 const input = loadJson(flags.input);
                 const request = input.preparedHandle ? { preparedHandle: input.preparedHandle, authorization: authorization(flags, input.authorization) } : { ...input, authorization: authorization(flags, input.authorization) };
                 result = await whyve.prepare(request);
-                if (flags.apply && result.status === 'prepared') result = { prepared: result, receipt: await whyve.apply(result.handle) };
+                if (flags.apply && result.status === 'prepared') result = { prepared: result, receipt: await (result.action === 'index' ? whyve.applyIndex(result.handle) : whyve.apply(result.handle)) };
                 break;
             }
-            case 'apply': result = await whyve.apply(positional[0]); break;
+            case 'apply': result = await (positional[0]?.startsWith('iprep_') ? whyve.applyIndex(positional[0]) : whyve.apply(positional[0])); break;
             case 'refresh': result = await whyve.refresh(!!flags.fix); break;
             case 'doctor': result = { version: VERSION, protocol: PROTOCOL, runtime: { node: process.versions.node, electron: process.versions.electron ?? null }, vault: whyve.vault, project: whyve.project, ...await whyve.refresh(false) }; break;
             case 'runtime':

@@ -1,6 +1,6 @@
 # TypeScript 코어와 CLI 사용
 
-Whyve 0.3.0은 `context-common/v3` 기록 규약을 다루는 TypeScript 코어를 제공합니다.
+Whyve 0.4.0은 `context-common/v3` 기록 규약을 다루는 TypeScript 코어를 제공합니다.
 `@whyve/context` 패키지 하나에 코어, 컴파일된 CLI, 타입 선언, agent 진입점이 들어 있습니다.
 Node.js **20.20.0 이상**이 필요하며 런타임 의존성, native addon, Python, Electron, Git,
 plugin 설치, 네트워크가 필요하지 않습니다. 기록 형식의 기준은
@@ -15,7 +15,7 @@ npm test
 npm pack --pack-destination /path/to/packages
 
 # 독립 소비자에서 실제 tarball 설치
-npm install /path/to/packages/whyve-context-0.3.0.tgz
+npm install /path/to/packages/whyve-context-0.4.0.tgz
 npx --no-install whyve init --vault /path/to/existing/vault --features decision,intent,document
 npx --no-install whyve list --vault /path/to/existing/vault --kind decision
 ```
@@ -130,3 +130,25 @@ code: `digest_conflict`(읽은 뒤 기록이 바뀜), `stale_reference`/`stale_i
 쓰던 프로세스가 죽으면 `recoverRuntime()`/`whyve runtime recover`가 PID 종료를 확인하고 journal을
 되돌립니다. Electron에서는 main process, utility process, Node worker에서 라이브러리를 쓰고 쓰기
 가능한 vault는 읽기 전용 ASAR 밖에 둡니다.
+
+## 의미 인덱스
+
+`catalog()`는 전체 Current 노드와 `catalogDigest`를 반환합니다.
+`list()`에 `indexKeys`와 `match: "all"`(기본값, 교집합) 또는
+`"any"`(합집합)를 지정합니다. `coverage.unindexedCount`는 조회
+종류 전체의 미배정 Current 기록 수입니다. 기존 정확 필터로 그 기록도
+조회할 수 있습니다. `read(id).indexKeys`는 항상 배열입니다.
+
+신규 기록의 `record`, 대체 기록의 `successor`, 수정의 `patch`에
+`indexKeys`를 넣습니다. 수정에서 생략하면 기존 배정이 유지되고 빈
+배열을 주면 모두 해제됩니다. 노드를 바꿀 때는 mutation에 `indexOps`,
+`indexActor`, `catalogDigest`를 함께 제출합니다. 묶음은 기록의 승인
+규칙을 따릅니다. 단독 노드 관리는 `mutation.action: "index"`와
+`applyIndex()`에 넘기는 전용 `iprep_` 핸들을 사용합니다.
+`explicit` 모드에서도 단독 노드 작업은 정책 결정 `record`로
+진행할 수 있습니다. 기존 기록 핸들은 `apply()`에 넘기면
+`WriteReceipt.recordId`를 반환합니다.
+
+`stale_input`이 오면 최신 카탈로그로 다시 매칭해 준비합니다.
+`refresh --fix`는 정본에서 파생 파일을 다시 만듭니다.
+의미 인덱스 쓰기는 로컬 v3 볼트에서 지원합니다.

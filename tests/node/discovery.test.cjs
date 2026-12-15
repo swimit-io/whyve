@@ -52,9 +52,9 @@ test('exact filters: scope matches, keys, keywords, dates, text, state and disab
     assert.deepEqual(await ids({ keywords: { values: ['x', 'y'], match: 'any' } }), [root, child].sort());
     assert.deepEqual(await ids({ textContains: 'UI 결' }), [child]);
     assert.deepEqual(await ids({ textContains: 'ui 결' }), [], 'textContains is exact, not case-folded');
-    const read = await w.read(child);
-    assert.deepEqual(await ids({ created: { from: read.createdAt, to: '2999-01-01' } }), [root, child, other].sort());
-    assert.deepEqual(await ids({ created: { to: read.createdAt } }), [], 'to is exclusive');
+    const earliest = (await Promise.all([root, child, other].map(id => w.read(id)))).map(record => record.createdAt).sort()[0];
+    assert.deepEqual(await ids({ created: { from: earliest, to: '2999-01-01' } }), [root, child, other].sort());
+    assert.deepEqual(await ids({ created: { to: earliest } }), [], 'to is exclusive');
     assert.deepEqual(await ids({ updated: { from: '2000-01-01' } }), [], 'never-updated rows have no updated time');
     const current = await w.read(root);
     await h.write(w, { action: 'retire', id: root, expectedDigest: current.contentDigest, reason: 'withdrawn', note: 'no longer needed' });

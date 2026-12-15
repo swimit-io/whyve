@@ -10,3 +10,4 @@ export interface ParsedRow {
     rawLine: string;
 }
 export declare function parseRow(line: string): ParsedRow;
+export declare function parseNodeRow(line: string): ParsedRow;

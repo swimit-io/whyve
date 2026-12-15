@@ -36,6 +36,8 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.Whyve = void 0;
 exports.readHeaders = readHeaders;
 exports.createWhyve = createWhyve;
+const index_format_1 = require("./index-format");
+const semantic_index_1 = require("./semantic-index");
 const fs = __importStar(require("node:fs"));
 const path = __importStar(require("node:path"));
 const node_crypto_1 = require("node:crypto");
@@ -132,16 +134,18 @@ const statDigest = (root, paths) => (0, common_1.canonicalDigest)(paths.map(p =>
 catch {
     return [p, null, null];
 } }));
-const newHandle = () => 'prep_' + (0, node_crypto_1.randomBytes)(16).toString('hex');
+const newHandle = (index) => (index ? 'iprep_' : 'prep_') + (0, node_crypto_1.randomBytes)(16).toString('hex');
 const utf8Length = (text) => Buffer.byteLength(text, 'utf8');
 class Whyve {
     vault;
     project;
     storage;
     projectStorage;
+    explicitVault;
     constructor(options) {
         try {
             (0, common_1.check)(options.vault || options.project, 'usage_invalid', 'Provide a vault or project directory.');
+            this.explicitVault = options.vault !== undefined;
             this.project = (0, filesystem_1.realDirectory)(options.project ?? options.vault);
             const settings = loadSettings(this.project);
             this.vault = (0, filesystem_1.realDirectory)(options.vault ?? path.resolve(this.project, settings.config?.vault ?? '.'));
@@ -185,7 +189,7 @@ class Whyve {
     }
     capabilities() {
         return { schema: 'whyve-capabilities/v3', version: common_1.VERSION, protocol: model_1.MODEL.protocol, kinds: model_1.MODEL.kinds, limits: model_1.LIMITS, regex: { syntax: 're2-subset', flags: ['i'], maxBytes: model_1.LIMITS.regex_bytes, unsupported: regex_1.REGEX_UNSUPPORTED },
-            methods: ['capabilities', 'status', 'list', 'searchHeaders', 'read', 'checkSlot', 'validateReadReceipt', 'compare', 'prepare', 'apply'] };
+            methods: ['capabilities', 'status', 'list', 'searchHeaders', 'read', 'checkSlot', 'validateReadReceipt', 'compare', 'prepare', 'apply', 'catalog', 'applyIndex'] };
     }
     async status() {
         return this.locked(() => {
@@ -219,6 +223,10 @@ class Whyve {
     async initialize(options = {}) {
         return this.locked(() => {
             const before = loadSettings(this.project), format = (0, vault_1.detectFormat)(this.vault);
+            const minimum = (0, vault_1.rootMinimumVersion)(this.vault);
+            if (minimum)
+                this.requireLocalIndex();
+            (0, common_1.check)(minimum || (0, index_format_1.nodePaths)(this.vault).length === 0, 'index_version_invalid', 'Restore the valid semantic index root marker.', {}, common_1.EXIT.integrity);
             const registered = format === 'none' ? [] : this.view().kinds;
             const features = options.features ?? before.config?.features ?? (format === 'none' ? ['decision'] : registered.filter(k => FEATURES.includes(k)));
             (0, common_1.check)(Array.isArray(features) && features.every(x => FEATURES.includes(x)) && new Set(features).size === features.length, 'config_invalid', 'Invalid feature selection.');
@@ -232,9 +240,11 @@ class Whyve {
                 for (const kind of wanted.filter(k => !registered.includes(k))) {
                     (0, common_1.check)((0, filesystem_1.bytes)(this.vault, (0, vault_1.areaIndexPath)(kind)) === null, 'area_exists', 'Area index already exists outside the registry.', { area: kind }, common_1.EXIT.conflict);
                     changes.push({ path: (0, vault_1.areaIndexPath)(kind), content: (0, common_1.fileBytes)((0, vault_1.emptyArea)(kind)), expected: null });
+                    if (minimum)
+                        changes.push({ path: (0, semantic_index_1.unindexedPath)(kind), content: Buffer.alloc(0), expected: null });
                 }
                 if (wanted.join() !== registered.join() || format === 'none') {
-                    changes.push({ path: vault_1.ROOT_INDEX, content: (0, common_1.fileBytes)((0, vault_1.renderRoot)(wanted)), expected: (0, filesystem_1.digestOrNull)(this.vault, vault_1.ROOT_INDEX) });
+                    changes.push({ path: vault_1.ROOT_INDEX, content: (0, common_1.fileBytes)((0, vault_1.renderRoot)(wanted, minimum)), expected: (0, filesystem_1.digestOrNull)(this.vault, vault_1.ROOT_INDEX) });
                     changes.push({ path: vault_1.REGISTRY, content: Buffer.from((0, vault_1.renderRegistry)(wanted)), expected: (0, filesystem_1.digestOrNull)(this.vault, vault_1.REGISTRY) });
                 }
             }
@@ -249,24 +259,42 @@ class Whyve {
                 const updated = text.includes(begin) ? text.slice(0, text.indexOf(begin)) + common_1.contracts.policy + text.slice(text.indexOf(end) + end.length) : text.replace(/\n*$/, '') + (text ? '\n\n' : '') + common_1.contracts.policy + '\n';
                 projectChanges.push({ path: target, content: (0, common_1.fileBytes)(updated), expected: original ? (0, common_1.sha256)(original) : null });
             }
-            if (fs.existsSync(path.join(this.vault, '.git'))) {
-                const relative = '.gitattributes', raw = (0, filesystem_1.bytes)(this.vault, relative), original = raw ? (0, filesystem_1.utf8)(raw) : '', begin = '# BEGIN context-core-merge (managed by context-core)', end = '# END context-core-merge (managed by context-core)';
-                (0, common_1.check)(original.includes(begin) === original.includes(end) && original.split(begin).length <= 2 && original.split(end).length <= 2, 'policy_invalid', 'Managed merge markers are malformed.');
-                const block = common_1.contracts.merge_attributes, updated = original.includes(begin) ? original.slice(0, original.indexOf(begin)) + block + original.slice(original.indexOf(end) + end.length) : original.replace(/\n*$/, '') + (original ? '\n\n' : '') + block + '\n';
-                if (updated !== original)
-                    changes.push({ path: relative, content: (0, common_1.fileBytes)(updated), expected: raw ? (0, common_1.sha256)(raw) : null });
-            }
+            const merge = this.mergeAttributes(!!minimum);
+            if (merge)
+                changes.push(merge);
             const changed = this.project === this.vault ? this.storage.transaction([...changes, ...projectChanges]) : [...this.storage.transaction(changes), ...this.projectStorage.transaction(projectChanges).map(p => path.join(this.project, p))];
             return { schema: 'whyve-init-result/v3', version: common_1.VERSION, project: this.project, vault: this.vault, format: format === 'v2' ? 'context-common/v2' : model_1.MODEL.protocol, config, enabled: [...BUILTINS, ...features], changed_paths: changed, applied: changed.length > 0 };
         }, true);
     }
     /** Verifies records, links, slots and indexes. With fix, regenerates indexes and the registry from records. */
+    mergeAttributes(graph) {
+        if (!fs.existsSync(path.join(this.vault, '.git')))
+            return null;
+        const relative = '.gitattributes', raw = (0, filesystem_1.bytes)(this.vault, relative), original = raw ? (0, filesystem_1.utf8)(raw) : '';
+        const begin = '# BEGIN context-core-merge (managed by context-core)', end = '# END context-core-merge (managed by context-core)';
+        (0, common_1.check)(original.includes(begin) === original.includes(end) && original.split(begin).length <= 2 && original.split(end).length <= 2, 'policy_invalid', 'Managed merge markers are malformed.');
+        const block = graph ? common_1.contracts.merge_attributes.replace(end, 'context/index/unindexed/*.ids -text -merge\n' + end) : common_1.contracts.merge_attributes;
+        const updated = original.includes(begin) ? original.slice(0, original.indexOf(begin)) + block + original.slice(original.indexOf(end) + end.length)
+            : original.replace(/\n*$/, '') + (original ? '\n\n' : '') + block + '\n';
+        return updated === original ? null : { path: relative, content: (0, common_1.fileBytes)(updated), expected: raw ? (0, common_1.sha256)(raw) : null };
+    }
+    async catalog() {
+        return this.locked(() => {
+            const view = this.view();
+            const catalog = (0, semantic_index_1.readCatalog)(view);
+            (0, common_1.check)(view.minimumVersion || (0, index_format_1.nodePaths)(this.vault).length === 0, 'index_version_invalid', 'Restore the valid semantic index root marker.', {}, common_1.EXIT.integrity);
+            return catalog;
+        });
+    }
     async refresh(fix = false) {
         return this.locked(() => {
             const format = (0, vault_1.detectFormat)(this.vault);
             (0, common_1.check)(format !== 'none', 'context_root_missing', 'Context root index is missing. Initialize Whyve first ($whyve:init in Codex, /whyve:init in Claude Code, or whyve init).', {}, common_1.EXIT.notFound);
             (0, common_1.check)(!fix || format === 'v3', 'migration_required', 'Index repair writes v3 files; migrate this vault first.', {}, common_1.EXIT.conflict);
             const issues = [], changes = [];
+            const minimum = (0, vault_1.rootMinimumVersion)(this.vault);
+            if (minimum && fix)
+                this.requireLocalIndex();
             let kinds;
             if (format === 'v3') {
                 try {
@@ -278,7 +306,7 @@ class Whyve {
                     issues.push({ code: error.code });
                     kinds = model_1.KINDS.filter(k => (0, filesystem_1.bytes)(this.vault, (0, vault_1.areaIndexPath)(k)) !== null);
                 }
-                const registry = (0, vault_1.renderRegistry)(kinds), root = (0, vault_1.renderRoot)(kinds);
+                const registry = (0, vault_1.renderRegistry)(kinds), root = (0, vault_1.renderRoot)(kinds, minimum);
                 if ((0, filesystem_1.utf8)((0, filesystem_1.bytes)(this.vault, vault_1.REGISTRY) ?? Buffer.alloc(0)) !== registry) {
                     issues.push({ code: 'registry_drift', path: vault_1.REGISTRY });
                     changes.push({ path: vault_1.REGISTRY, content: Buffer.from(registry), expected: (0, filesystem_1.digestOrNull)(this.vault, vault_1.REGISTRY) });
@@ -311,6 +339,18 @@ class Whyve {
                         changes.push({ path: (0, vault_1.areaIndexPath)(kind), content: (0, common_1.fileBytes)(text), expected: current ? (0, common_1.sha256)(current) : null });
                     }
                 }
+            if (format === 'v3') {
+                const nodes = (0, semantic_index_1.nodesAfter)(view, [], records, true);
+                if (minimum) {
+                    const derived = [...(0, semantic_index_1.projections)(view, nodes, records, new Set(nodes.keys()), kinds, true), ...(0, semantic_index_1.orphanedLists)(view, nodes)];
+                    const merge = this.mergeAttributes(true);
+                    if (merge)
+                        derived.push(merge);
+                    for (const change of derived)
+                        issues.push({ code: 'index_content_drift', path: change.path });
+                    changes.push(...derived);
+                }
+            }
             const repairable = new Set(['index_content_drift', 'registry_drift', 'registry_invalid', 'registry_missing', 'index_stale', 'index_noncanonical', 'index_row_invalid']);
             (0, common_1.check)(!fix || issues.every(i => repairable.has(i.code)), 'integrity_error', 'Resolve record integrity errors before rebuilding indexes.', { issues }, common_1.EXIT.integrity);
             const changed = fix ? this.storage.transaction(changes) : [];
@@ -335,10 +375,16 @@ class Whyve {
             coverage.push({ kind, reason: 'feature_disabled' });
         return view.kinds.filter(k => !enabled || enabled.includes(k));
     }
-    filterRows(view, o, warnings) {
+    filterRows(view, o, warnings, graphRequest) {
         const unqueried = [], strict = o.strictIndex ?? true, applied = [];
         (0, common_1.check)(typeof strict === 'boolean', 'usage_invalid', 'strictIndex must be a boolean.');
         const kinds = this.selectKinds(view, o.kinds, strict, unqueried, warnings), queried = [];
+        const graph = graphRequest && (0, semantic_index_1.queryIndex)(view, graphRequest.keys, graphRequest.match, kinds, strict);
+        if (graph) {
+            applied.push('indexKeys');
+            for (const indexKey of graph.missing)
+                warnings.push({ code: 'node_index_invalid', indexKey });
+        }
         const state = o.state ?? 'current';
         (0, common_1.check)(['current', 'history', 'all'].includes(state), 'usage_invalid', 'state must be current, history or all.');
         let scope = null;
@@ -384,7 +430,7 @@ class Whyve {
         for (const kind of kinds) {
             let all;
             try {
-                all = view.rows(kind);
+                all = graph ? graph.rowsByKind.get(kind) ?? [] : view.rows(kind);
             }
             catch (e) {
                 if (strict || !(e instanceof common_1.WhyveError) || ['path_escape', 'symlink_path'].includes(e.code))
@@ -422,17 +468,20 @@ class Whyve {
                 rows.push(row);
             }
         }
-        return { rows, kinds, queried, unqueried: unqueried.sort((a, b) => (0, common_1.compareText)(a.kind, b.kind)), applied };
+        return { rows, kinds, queried, graph, unqueried: unqueried.sort((a, b) => (0, common_1.compareText)(a.kind, b.kind)), applied };
     }
     headerValues(view, row) {
         return view.format === 'v3' ? readHeaders(this.vault, row.fields.path) : view.load(row.fields.path, row.fields.kind).record.headers;
     }
     async list(input = {}) {
         return this.locked(() => {
-            const o = options(input, ['kinds', 'state', 'scope', 'key', 'created', 'updated', 'keywords', 'ids', 'textContains', 'headers', 'order', 'strictIndex', 'limit', 'cursor'], 'list');
+            const o = options(input, ['kinds', 'state', 'scope', 'key', 'created', 'updated', 'keywords', 'ids', 'textContains', 'headers', 'order', 'strictIndex', 'limit', 'cursor', 'indexKeys', 'match'], 'list');
             const limit = pageLimit(o.limit, model_1.LIMITS.list_default, model_1.LIMITS.list_max), view = this.view(), warnings = [];
             (0, common_1.check)(o.order === undefined || ['default', 'recent'].includes(o.order), 'usage_invalid', 'order must be default or recent.');
-            const selected = this.filterRows(view, o, warnings);
+            (0, common_1.check)(o.match === undefined || (o.indexKeys !== undefined && ['all', 'any'].includes(o.match)), 'usage_invalid', 'match requires indexKeys and must be all or any.');
+            (0, common_1.check)(o.indexKeys === undefined || (Array.isArray(o.indexKeys) && o.indexKeys.length > 0), 'usage_invalid', 'indexKeys must be a non-empty list.');
+            const graphRequest = o.indexKeys && { keys: [...new Set(o.indexKeys.map(index_format_1.indexKey))].sort(), match: o.match ?? 'all' };
+            const selected = this.filterRows(view, o, warnings, graphRequest);
             let rows = selected.rows, scan, stats = '';
             if (o.headers !== undefined) {
                 // ponytail: every page rescans candidate headers (16 KiB each); add an opt-in projection if this becomes slow.
@@ -443,7 +492,7 @@ class Whyve {
                         return matches(this.headerValues(view, row));
                     }
                     catch (e) {
-                        if (e instanceof common_1.WhyveError) {
+                        if (e instanceof common_1.WhyveError && (!graphRequest || !['path_unsafe', 'path_escape', 'symlink_path'].includes(e.code))) {
                             errors++;
                             warnings.push({ code: e.code, id: row.fields.id });
                             return false;
@@ -458,10 +507,13 @@ class Whyve {
             const recent = (o.order ?? 'default') === 'recent', rank = (s) => s === 'current' ? 0 : 1;
             rows.sort(recent ? (a, b) => (0, common_1.compareText)(b.fields.updatedAt || b.fields.createdAt, a.fields.updatedAt || a.fields.createdAt) || (0, common_1.compareText)(a.fields.id, b.fields.id)
                 : (a, b) => (0, common_1.compareText)(a.fields.kind, b.fields.kind) || rank(a.fields.state) - rank(b.fields.state) || (0, common_1.compareText)(a.fields.createdAt, b.fields.createdAt) || (0, common_1.compareText)(a.fields.id, b.fields.id));
-            const indexDigest = this.indexDigest(view, selected.kinds);
-            const selectionDigest = (0, common_1.canonicalDigest)({ rows: rows.map(r => r.rawLine), stats });
+            const graph = selected.graph;
+            const graphCoverage = graph && graphRequest && { indexKeys: graphRequest.keys, match: graphRequest.match, unindexedCount: graph.unindexedCount, unqueriedIndexKeys: graph.missing };
+            const indexDigest = graph?.digest ?? this.indexDigest(view, selected.kinds);
+            const selectionDigest = (0, common_1.canonicalDigest)({ rows: rows.map(r => r.rawLine), stats,
+                ...(graphCoverage ? { graphCoverage, kinds: selected.kinds, unqueried: selected.unqueried, headerScan: scan ?? null } : {}) });
             const { cursor: _c, limit: _l, ...request } = o;
-            const handle = { method: 'list', vault: (0, common_1.canonicalDigest)((0, filesystem_1.identity)(this.vault)), request: (0, common_1.canonicalDigest)(request), snapshot: selectionDigest };
+            const handle = { method: 'list', vault: (0, common_1.canonicalDigest)((0, filesystem_1.identity)(this.vault)), request: (0, common_1.canonicalDigest)(graphRequest ? { ...request, indexKeys: graphRequest.keys, match: graphRequest.match } : request), snapshot: selectionDigest };
             const { offset } = openCursor(o.cursor, handle, rows.length);
             const items = [];
             let size = 0;
@@ -472,10 +524,10 @@ class Whyve {
                 items.push(row);
                 size += bytes;
             }
-            const end = offset + items.length, partial = selected.unqueried.some(g => g.reason === 'index_invalid' || g.reason === 'area_unavailable');
+            const end = offset + items.length, partial = !!graph?.missing.length || selected.unqueried.some(g => g.reason === 'index_invalid' || g.reason === 'area_unavailable');
             return {
                 schema: 'whyve-list/v3', items,
-                coverage: { requestedFilters: selected.applied, queriedKinds: selected.queried, unqueried: selected.unqueried, total: partial ? null : rows.length, returned: items.length, preceding: offset, remaining: partial ? null : rows.length - end,
+                coverage: { ...graphCoverage, requestedFilters: selected.applied, queriedKinds: selected.queried, unqueried: selected.unqueried, total: partial ? null : rows.length, returned: items.length, preceding: offset, remaining: partial ? null : rows.length - end,
                     indexStatus: partial ? 'partial' : 'valid', diskConsistency: 'unchecked', ...(scan ? { headerScan: scan } : {}), complete: !partial && end === rows.length },
                 indexDigest, selectionDigest, nextCursor: end < rows.length ? encodeCursor({ v: 3, ...handle, offset: end }) : null, warnings,
             };
@@ -581,7 +633,7 @@ class Whyve {
         const successor = record.sources.find(s => s.relation === 'superseded-by')?.ref ?? null;
         return {
             schema: 'whyve-record/v3', format: loaded.format === 'v3' ? model_1.MODEL.protocol : 'context-common/v2', id: loaded.id, kind, path: loaded.path, state: loaded.state,
-            title: h.title, summary: h.summary, scope: h.scope, key: h.key ?? '', keywords: h.keywords ?? [], tags: h.tags ?? [],
+            title: h.title, summary: h.summary, scope: h.scope, key: h.key ?? '', keywords: h.keywords ?? [], tags: h.tags ?? [], indexKeys: h.index_keys ?? [],
             createdAt: h.created_at, updatedAt: h.updated_at ?? '', authorizationSource: h.authorization_source,
             qualityFlags: (0, record_1.describeFlags)((0, record_1.computeFlags)(record)), headers: { ...h }, sections, sources: record.sources.map(s => ({ ...s })),
             authority: loaded.state === 'history' ? 'historical' : (0, model_1.spec)(kind).authority, doNotFollow: loaded.state === 'history',
@@ -743,6 +795,7 @@ class Whyve {
     }
     async validateReadReceipt(receipt) {
         return this.locked(() => {
+            (0, vault_1.detectFormat)(this.vault);
             this.checkReceiptShape(receipt);
             const stale = [...receipt.reads.map(r => ({ path: r.path, sha256: r.sha256 })), ...receipt.preconditions].filter(p => (0, filesystem_1.digestOrNull)(this.vault, p.path) !== p.sha256).map(p => p.path);
             return { valid: !stale.length && receipt.vault === (0, common_1.canonicalDigest)((0, filesystem_1.identity)(this.vault)), stale };
@@ -769,7 +822,16 @@ class Whyve {
     }
     destination(view, directory, kind, title, createdAt, overlay, stem) {
         const absolute = (0, filesystem_1.contained)(this.vault, directory);
-        const existing = new Set([...(fs.existsSync(absolute) ? fs.readdirSync(absolute) : []).filter(n => overlay.get(directory + '/' + n) !== null), ...[...overlay.entries()].filter(([p, c]) => c !== null && path.posix.dirname(p) === directory).map(([p]) => path.posix.basename(p))].map(n => (0, common_1.normalizedKey)(n)));
+        const existing = new Set();
+        for (const name of fs.existsSync(absolute) ? fs.readdirSync(absolute) : []) {
+            const canonical = (0, filesystem_1.canonicalFileName)(absolute, name);
+            if (overlay.get(directory + '/' + canonical) !== null)
+                existing.add((0, common_1.normalizedKey)(canonical));
+        }
+        for (const [relative, content] of overlay) {
+            if (content !== null && path.posix.dirname(relative) === directory)
+                existing.add((0, common_1.normalizedKey)(path.posix.basename(relative)));
+        }
         return directory + '/' + (0, record_1.allocateFilename)(stem ?? (0, record_1.baseFilename)(kind, title, createdAt), name => existing.has(name));
     }
     /** Renders the frozen mutation into file changes. Deterministic for the same vault state, now and IDs. */
@@ -877,7 +939,7 @@ class Whyve {
             case 'update': {
                 const loaded = this.findCurrent(view, mutation.id, mutation.expectedDigest);
                 (0, common_1.check)(loaded.state === 'current', 'lifecycle_invalid', 'History records are immutable.', {}, common_1.EXIT.conflict);
-                const kind = loaded.kind, patch = options(mutation.patch, ['title', 'summary', 'keywords', 'tags', 'body', 'replaceBody', 'sources', 'headers'], 'patch');
+                const kind = loaded.kind, patch = options(mutation.patch, ['title', 'summary', 'keywords', 'tags', 'body', 'replaceBody', 'sources', 'headers', 'indexKeys'], 'patch');
                 const record = { headers: { ...loaded.record.headers }, sections: loaded.record.sections.map(s => ({ ...s })), sources: loaded.record.sources.map(s => ({ ...s })), alias: loaded.record.alias };
                 const h = record.headers, before = { scope: h.scope, key: h.key, vocabulary: (0, vault_1.slotView)(loaded).vocabulary?.join() };
                 for (const field of ['title', 'summary'])
@@ -894,6 +956,13 @@ class Whyve {
                         else
                             delete h[field];
                     }
+                if (patch.indexKeys !== undefined) {
+                    const keys = (0, index_format_1.indexKeys)(patch.indexKeys);
+                    if (keys.length)
+                        h.index_keys = keys;
+                    else
+                        delete h.index_keys;
+                }
                 const mode = (0, model_1.spec)(kind).update;
                 let contentChanged = false;
                 if (patch.body !== undefined) {
@@ -1066,7 +1135,7 @@ class Whyve {
         const reads = comparison.reads.filter(r => mandatory.includes(r.id)).map(r => ({ path: r.path, sha256: r.sha256 }));
         return { gate: null, separate, preconditions: [...preconditions, ...reads, ...comparison.preconditions] };
     }
-    checkAuthorization(authorization, touched) {
+    checkAuthorization(authorization, touched, indexOnly = false) {
         const settings = loadSettings(this.project);
         (0, common_1.check)(!settings.enabled || touched.every(k => settings.enabled.includes(k)), 'feature_disabled', 'This feature is not enabled. Enable it with $whyve:init (Codex) or /whyve:init (Claude Code).', { kinds: touched }, common_1.EXIT.conflict);
         (0, common_1.check)((0, common_1.object)(authorization) && ['user', 'policy'].includes(authorization.source), 'approval_required', 'Provide user or configured policy authorization.', {}, common_1.EXIT.conflict);
@@ -1077,39 +1146,100 @@ class Whyve {
             return { approved: true, mode: settings.mode };
         }
         (0, common_1.check)(typeof authorization.reason === 'string' && authorization.reason.trim() && authorization.reason.length <= 1000 && ['record', 'ask'].includes(authorization.decision), 'policy_assessment_required', 'Policy authorization requires a decision (record or ask) and a reason.', {}, common_1.EXIT.conflict);
-        if (!settings.config || settings.mode === 'explicit')
+        if (!indexOnly && (!settings.config || settings.mode === 'explicit'))
             return { approved: false, reason: 'Explicit mode requires the user to approve this exact preview.', mode: settings.mode };
-        (0, common_1.check)((0, filesystem_1.realDirectory)(path.resolve(this.project, settings.config.vault)) === this.vault, 'vault_policy_mismatch', 'Automatic recording is limited to the configured vault.', {}, common_1.EXIT.conflict);
+        (0, common_1.check)(settings.config ? (0, filesystem_1.realDirectory)(path.resolve(this.project, settings.config.vault)) === this.vault : this.explicitVault, 'vault_policy_mismatch', 'Automatic recording is limited to the configured vault.', {}, common_1.EXIT.conflict);
         if (authorization.decision === 'ask')
             return { approved: false, reason: authorization.reason, mode: settings.mode };
         return { approved: true, mode: settings.mode };
     }
-    preparedPath(handle) { (0, common_1.check)(typeof handle === 'string' && /^prep_[0-9a-f]{32}$/.test(handle), 'handle_invalid', 'Unknown prepared handle.', {}, common_1.EXIT.notFound); return `${PREPARED_DIR}/${handle}.json`; }
+    graphInput(view, mutation) {
+        const changes = mutation;
+        const assignment = mutation.action === 'capture' ? mutation.record?.indexKeys : mutation.action === 'supersede'
+            ? mutation.successor?.indexKeys : mutation.action === 'update' ? mutation.patch?.indexKeys : undefined;
+        const hasMetadata = ['indexOps', 'indexActor', 'catalogDigest'].some(key => Object.hasOwn(mutation, key));
+        if (hasMetadata)
+            (0, common_1.check)(['capture', 'supersede', 'update', 'index'].includes(mutation.action), 'usage_invalid', 'This mutation cannot include node operations.');
+        if (mutation.action === 'index') {
+            (0, common_1.exact)(mutation, ['action', 'now', 'indexOps', 'indexActor', 'catalogDigest'], 'usage_invalid');
+            (0, common_1.check)(Array.isArray(mutation.indexOps) && mutation.indexOps.length > 0, 'usage_invalid', 'An index mutation requires at least one node operation.');
+        }
+        if (changes.indexOps !== undefined)
+            (0, common_1.check)(Array.isArray(changes.indexOps), 'usage_invalid', 'indexOps must be an array.');
+        const active = !!view.minimumVersion;
+        (0, common_1.check)(active || (0, index_format_1.nodePaths)(this.vault).length === 0, 'index_version_invalid', 'Restore the valid semantic index root marker.', {}, common_1.EXIT.integrity);
+        if (active || hasMetadata || assignment !== undefined)
+            this.requireLocalIndex();
+        if (active)
+            (0, common_1.check)((0, index_format_1.indexFileStat)(this.vault, semantic_index_1.catalogPath), 'index_repair_required', 'Semantic index catalog is missing. Run refresh --fix.', {}, common_1.EXIT.integrity);
+        if (changes.indexOps?.length || changes.catalogDigest !== undefined) {
+            (0, common_1.check)(typeof changes.catalogDigest === 'string' && /^sha256:[a-f0-9]{64}$/.test(changes.catalogDigest), 'usage_invalid', 'Supply the catalogDigest returned by catalog.');
+            (0, common_1.check)((0, semantic_index_1.readCatalog)(view).catalogDigest === changes.catalogDigest, 'stale_input', 'The index catalog changed. Read it and match the nodes again.', {}, common_1.EXIT.conflict);
+        }
+        return active || hasMetadata || assignment !== undefined ? changes : null;
+    }
+    requireLocalIndex() {
+        const marker = ['.whyve/cloud-download.json', '.whyve/cloud-conversion.json', '.whyve/cloud-conversion-submitted', '.whyve/cloud-conversion-restart.json']
+            .find(relative => fs.existsSync((0, filesystem_1.contained)(this.vault, relative)));
+        (0, common_1.check)(!marker, 'index_cloud_unsupported', 'Semantic index writes require a local vault.', {}, common_1.EXIT.conflict);
+    }
+    fullPlan(view, mutation, auth, graph) {
+        const plan = mutation.action === 'index'
+            ? { changes: [], recordId: '', slotChanged: new Set(), touched: [], flags: [] }
+            : this.plan(view, mutation, auth);
+        const nodes = graph?.indexOps?.length ? (0, semantic_index_1.planNodes)(view, graph.indexOps, graph.indexActor, mutation.now, plan.recordId || undefined) : null;
+        return { ...plan, changes: [...plan.changes, ...(nodes?.changes ?? [])], keys: nodes?.keys ?? [], nodePreconditions: nodes?.preconditions };
+    }
+    checkGraphPreconditions(file, view) {
+        const graph = this.graphInput(view, file.mutation);
+        for (const change of file.nodePreconditions ?? []) {
+            (0, common_1.check)((0, filesystem_1.digestOrNull)(this.vault, change.path) === change.sha256, 'stale_input', 'The index node changed after prepare.', { path: change.path }, common_1.EXIT.conflict);
+        }
+        return graph;
+    }
+    preparedPath(handle) {
+        (0, common_1.check)(typeof handle === 'string' && /^i?prep_[0-9a-f]{32}$/.test(handle), 'handle_invalid', 'Unknown prepared handle.', {}, common_1.EXIT.notFound);
+        return `${PREPARED_DIR}/${handle}.json`;
+    }
+    preparedBytes(file) {
+        const body = Buffer.from(JSON.stringify({ ...file, digest: (0, common_1.canonicalDigest)(file) }) + '\n');
+        (0, common_1.check)(body.length <= model_1.LIMITS.transaction_bytes, 'request_too_large', `The prepared transaction exceeds ${model_1.LIMITS.transaction_bytes} bytes.`, {}, common_1.EXIT.conflict);
+        return body;
+    }
     savePrepared(file) {
-        const body = JSON.stringify({ ...file, digest: (0, common_1.canonicalDigest)(file) }) + '\n';
-        (0, common_1.check)(utf8Length(body) <= model_1.LIMITS.transaction_bytes, 'request_too_large', `The prepared transaction exceeds ${model_1.LIMITS.transaction_bytes} bytes.`, {}, common_1.EXIT.conflict);
-        (0, filesystem_1.atomicWrite)(this.vault, this.preparedPath(file.handle), Buffer.from(body), 0o600);
+        (0, filesystem_1.atomicWrite)(this.vault, this.preparedPath(file.handle), this.preparedBytes(file), 0o600);
     }
     loadPrepared(handle) {
         const raw = (0, filesystem_1.bytes)(this.vault, this.preparedPath(handle), model_1.LIMITS.transaction_bytes + 4096);
         (0, common_1.check)(raw, 'handle_invalid', 'Unknown or expired prepared handle.', {}, common_1.EXIT.notFound);
         const { digest, ...file } = (0, common_1.strictJson)((0, filesystem_1.utf8)(raw), 'handle_invalid');
-        (0, common_1.check)(file.schema === 'whyve-prepared/v1' && file.handle === handle && (0, common_1.canonicalDigest)(file) === digest, 'handle_invalid', 'Prepared state was altered.', {}, common_1.EXIT.integrity);
+        (0, common_1.check)(file.schema === 'whyve-prepared/v1' && file.handle === handle && (file.action === 'index') === handle.startsWith('iprep_') && (0, common_1.canonicalDigest)(file) === digest, 'handle_invalid', 'Prepared state was altered.', {}, common_1.EXIT.integrity);
+        (0, common_1.check)(Date.now() - Date.parse(file.created_at) <= PREPARED_TTL_MS, 'handle_invalid', 'Unknown or expired prepared handle.', {}, common_1.EXIT.notFound);
         return JSON.parse(JSON.stringify(file));
     }
     cleanupPrepared() {
-        const directory = path.join(this.vault, PREPARED_DIR);
+        const directory = (0, filesystem_1.contained)(this.vault, PREPARED_DIR);
         if (!fs.existsSync(directory))
             return;
         for (const name of fs.readdirSync(directory)) {
-            if (!/^prep_[0-9a-f]{32}\.json$/.test(name))
+            if (!/^i?prep_[0-9a-f]{32}\.json$/.test(name))
                 continue;
+            const relative = `${PREPARED_DIR}/${name}`, target = (0, filesystem_1.contained)(this.vault, relative);
             try {
-                if (Date.now() - fs.statSync(path.join(directory, name)).mtimeMs > PREPARED_TTL_MS)
-                    fs.unlinkSync(path.join(directory, name));
+                if (Date.now() - fs.statSync(target).mtimeMs > PREPARED_TTL_MS)
+                    fs.unlinkSync(target);
             }
             catch { /* concurrent cleanup */ }
         }
+    }
+    preview(file) {
+        const common = { handle: file.handle, preview: { files: file.changes } };
+        const pending = file.state === 'needs_approval';
+        if (file.action === 'index')
+            return { ...common, handle: file.handle, action: 'index', indexKeys: file.indexKeys,
+                status: pending ? 'needs_approval' : 'prepared', ...(pending ? { reason: file.reason } : {}) };
+        const record = { ...common, action: file.action, recordId: file.record_id, qualityFlags: (0, record_1.describeFlags)(file.quality_flags) };
+        return pending ? { ...record, status: 'needs_approval', reason: file.reason } : { ...record, status: 'prepared' };
     }
     async prepare(request) {
         return this.locked(() => {
@@ -1119,26 +1249,23 @@ class Whyve {
             const o = options(request, ['mutation', 'authorization', 'comparison', 'semanticReview'], 'prepare');
             const view = this.writableView();
             this.cleanupPrepared();
-            const archive = this.needsArchive(o.mutation);
+            const mutation = this.normalize(o.mutation);
+            if (mutation.action === 'index')
+                (0, common_1.check)(!('comparison' in o) && !('semanticReview' in o), 'usage_invalid', 'Index-only changes do not accept record comparisons.');
+            const graph = this.graphInput(view, mutation);
+            const archive = this.needsArchive(mutation);
             if (archive)
                 return archive;
-            const mutation = this.normalize(o.mutation);
-            // Shape and lifecycle errors come before the review gate so no comparison is wasted on an invalid write.
-            let planned;
-            try {
-                planned = this.plan(view, mutation, o.authorization?.source ? o.authorization : { source: 'user' });
-            }
-            catch (e) {
-                if (e instanceof common_1.WhyveError && ['body_too_large', 'archive_too_large'].includes(e.code))
-                    return this.needsArchive(mutation) ?? (() => { throw e; })();
-                throw e;
-            }
-            const gate = this.reviewGate(view, mutation, o.comparison, o.semanticReview);
+            const planned = this.fullPlan(view, mutation, o.authorization?.source ? o.authorization : { source: 'user' }, graph);
+            const gate = mutation.action === 'index' ? { gate: null, separate: new Set(), preconditions: [] }
+                : this.reviewGate(view, mutation, 'comparison' in o ? o.comparison : undefined, 'semanticReview' in o ? o.semanticReview : undefined);
             if (gate.gate)
                 return gate.gate;
-            const auth = this.checkAuthorization(o.authorization, planned.touched);
-            this.checkIntegrity(view, planned.changes, planned.slotChanged, gate.separate);
-            const referenced = new Set(planned.changes.filter(c => c.content).flatMap(c => [...c.content.matchAll(/^- [a-z][a-z0-9_-]*:[a-z][a-z0-9_-]*: (ctx_[0-9a-f]{32})$/gm)].map(m => m[1])));
+            const auth = this.checkAuthorization(o.authorization, planned.touched, mutation.action === 'index');
+            const records = mutation.action === 'index' ? [] : this.checkIntegrity(view, planned.changes, planned.slotChanged, gate.separate);
+            if (graph)
+                (0, semantic_index_1.nodesAfter)(view, planned.changes, records);
+            const referenced = new Set(planned.changes.filter(c => c.content && !c.path.startsWith(index_format_1.INDEX_DIR + '/')).flatMap(c => [...c.content.matchAll(/^- [a-z][a-z0-9_-]*:[a-z][a-z0-9_-]*: (ctx_[0-9a-f]{32})$/gm)].map(m => m[1])));
             const refPre = [...referenced].flatMap(id => { try {
                 const r = view.find(id);
                 return planned.changes.some(c => c.path === r.path) ? [] : [{ path: r.path, sha256: r.digest }];
@@ -1147,59 +1274,123 @@ class Whyve {
                 return [];
             } });
             const preconditions = [...new Map([...gate.preconditions, ...refPre].map(p => [p.path, p])).values()].sort((a, b) => (0, common_1.compareText)(a.path, b.path));
-            const file = { schema: 'whyve-prepared/v1', handle: newHandle(), created_at: new Date().toISOString(), state: auth.approved ? 'prepared' : 'needs_approval', action: mutation.action, record_id: planned.recordId,
-                mutation, authorization: o.authorization, separate: [...gate.separate].sort(common_1.compareText), binding: this.binding(view), preconditions, changes: planned.changes, quality_flags: planned.flags, ...(auth.approved ? {} : { reason: auth.reason }) };
+            const file = { schema: 'whyve-prepared/v1', handle: newHandle(mutation.action === 'index'), created_at: new Date().toISOString(),
+                state: auth.approved ? 'prepared' : 'needs_approval', action: mutation.action, record_id: planned.recordId,
+                mutation, authorization: o.authorization, separate: [...gate.separate].sort(common_1.compareText), binding: this.binding(view), preconditions,
+                changes: planned.changes, quality_flags: planned.flags, ...(planned.nodePreconditions ? { nodePreconditions: planned.nodePreconditions } : {}),
+                ...(mutation.action === 'index' ? { indexKeys: planned.keys } : {}), ...(auth.approved ? {} : { reason: auth.reason }) };
             this.savePrepared(file);
-            const common = { handle: file.handle, action: file.action, recordId: file.record_id, preview: { files: file.changes }, qualityFlags: (0, record_1.describeFlags)(file.quality_flags) };
-            return auth.approved ? { status: 'prepared', ...common } : { status: 'needs_approval', ...common, reason: auth.reason };
+            return this.preview(file);
         }, true);
+    }
+    checkBinding(file, view) {
+        (0, common_1.check)((0, common_1.canonicalDigest)(file.binding) === (0, common_1.canonicalDigest)(this.binding(view)), 'project_policy_changed', 'Project, recording policy, registry or runtime changed after prepare.', {}, common_1.EXIT.conflict);
+    }
+    checkCompared(file) {
+        for (const p of file.preconditions)
+            (0, common_1.check)((0, filesystem_1.digestOrNull)(this.vault, p.path) === p.sha256, 'stale_reference', 'Compared or referenced content changed after prepare.', { path: p.path }, common_1.EXIT.conflict);
     }
     approvePrepared(o) {
         const file = this.loadPrepared(o.preparedHandle), view = this.writableView();
-        (0, common_1.check)(file.state === 'needs_approval', 'handle_state_invalid', file.state === 'applied' ? 'This preview was already applied.' : 'This preview is already approved.', { state: file.state }, common_1.EXIT.conflict);
-        (0, common_1.check)((0, common_1.canonicalDigest)(file.binding) === (0, common_1.canonicalDigest)(this.binding(view)), 'project_policy_changed', 'Project, recording policy or registry changed after the preview; prepare again.', {}, common_1.EXIT.conflict);
-        for (const p of file.preconditions)
-            (0, common_1.check)((0, filesystem_1.digestOrNull)(this.vault, p.path) === p.sha256, 'stale_reference', 'Compared content changed after the preview; compare and prepare again.', { path: p.path }, common_1.EXIT.conflict);
-        // Completing a held preview is the human's approval; a policy cannot approve what policy chose to ask about.
+        (0, common_1.check)(file.state === 'needs_approval', 'handle_state_invalid', 'This preview is no longer waiting for approval.', { state: file.state }, common_1.EXIT.conflict);
+        this.checkBinding(file, view);
         (0, common_1.check)(o.authorization?.source === 'user', 'approval_required', 'Only the user can approve a preview that is waiting for approval.', {}, common_1.EXIT.conflict);
-        const planned = this.plan(view, file.mutation, o.authorization);
-        const auth = this.checkAuthorization(o.authorization, planned.touched);
-        (0, common_1.check)(auth.approved, 'approval_required', auth.reason ?? 'Approval is still required.', {}, common_1.EXIT.conflict);
-        this.checkIntegrity(view, planned.changes, planned.slotChanged, new Set(file.separate));
-        const next = { ...file, state: 'prepared', authorization: o.authorization, changes: planned.changes, quality_flags: planned.flags, reason: undefined };
-        delete next.reason;
+        const touched = file.changes.map(change => change.path.split('/')[1]).filter(model_1.isKind);
+        this.checkAuthorization(o.authorization, [...new Set(touched)], file.action === 'index');
+        const graph = this.checkGraphPreconditions(file, view);
+        this.checkCompared(file);
+        const planned = this.fullPlan(view, file.mutation, o.authorization, graph);
+        for (const change of file.changes)
+            (0, common_1.check)((0, filesystem_1.digestOrNull)(this.vault, change.path) === change.beforeDigest, 'stale_input', 'Target content changed after prepare.', { path: change.path }, common_1.EXIT.conflict);
+        const records = file.action === 'index' ? [] : this.checkIntegrity(view, planned.changes, planned.slotChanged, new Set(file.separate));
+        if (graph)
+            (0, semantic_index_1.nodesAfter)(view, planned.changes, records);
+        const { reason: _, ...approved } = file;
+        const next = { ...approved, state: 'prepared', authorization: o.authorization, changes: planned.changes, quality_flags: planned.flags };
         this.savePrepared(next);
-        return { status: 'prepared', handle: next.handle, action: next.action, recordId: next.record_id, preview: { files: next.changes }, qualityFlags: (0, record_1.describeFlags)(next.quality_flags) };
+        return this.preview(next);
     }
     async apply(handle) {
+        (0, common_1.check)(typeof handle === 'string' && /^prep_[0-9a-f]{32}$/.test(handle), 'handle_invalid', 'Expected a record preparation handle.', {}, common_1.EXIT.notFound);
+        return this.applyPrepared(handle);
+    }
+    async applyIndex(handle) {
+        (0, common_1.check)(typeof handle === 'string' && /^iprep_[0-9a-f]{32}$/.test(handle), 'handle_invalid', 'Expected an index preparation handle.', {}, common_1.EXIT.notFound);
+        return this.applyPrepared(handle);
+    }
+    async applyPrepared(handle) {
         return this.locked(() => {
             const file = this.loadPrepared(handle);
+            (0, vault_1.detectFormat)(this.vault);
             if (file.state === 'applied' && file.receipt)
                 return { ...file.receipt, status: 'already_applied' };
-            (0, common_1.check)(file.state === 'prepared' || file.state === 'applying', 'approval_required', 'This preview is waiting for approval. After the user approves it, run prepare again with {"preparedHandle": ...} as input and --approved.', {}, common_1.EXIT.conflict);
+            (0, common_1.check)(file.state === 'prepared' || file.state === 'applying', 'approval_required', 'Ask the user to approve this preview, then resume prepare with its handle.', {}, common_1.EXIT.conflict);
             const view = this.writableView();
-            (0, common_1.check)((0, common_1.canonicalDigest)(file.binding) === (0, common_1.canonicalDigest)(this.binding(view)), 'project_policy_changed', 'Project, recording policy, registry or runtime changed after prepare.', {}, common_1.EXIT.conflict);
-            const settings = loadSettings(this.project), finish = (status, changed) => {
-                const receipt = { status, handle, recordId: file.record_id, changedPaths: changed, qualityFlags: (0, record_1.describeFlags)(file.quality_flags), indexDigest: this.indexDigest(this.view(), this.view().kinds), authorization: { ...file.authorization, mode: settings.mode } };
+            this.checkBinding(file, view);
+            const graph = this.checkGraphPreconditions(file, view);
+            const settings = loadSettings(this.project);
+            const auth = { ...file.authorization, mode: settings.mode };
+            const legacyFinish = (status, changedPaths) => {
+                const receipt = { status, handle, recordId: file.record_id, changedPaths, qualityFlags: (0, record_1.describeFlags)(file.quality_flags), indexDigest: this.indexDigest(this.view(), view.kinds), authorization: auth };
                 this.savePrepared({ ...file, state: 'applied', receipt });
                 return receipt;
             };
-            // Only an attempt that reached the transaction may be recognised as applied by its bytes; a never-attempted
-            // preview whose target merely looks the same (e.g. a deletion done by another write) must fail its checks.
-            if (file.state === 'applying' && file.changes.every(c => (0, filesystem_1.digestOrNull)(this.vault, c.path) === c.afterDigest))
-                return finish('already_applied', []);
-            for (const p of file.preconditions)
-                (0, common_1.check)((0, filesystem_1.digestOrNull)(this.vault, p.path) === p.sha256, 'stale_reference', 'Compared or referenced content changed after prepare.', { path: p.path }, common_1.EXIT.conflict);
-            const planned = this.plan(view, file.mutation, file.authorization);
+            if (!graph && file.state === 'applying' && file.changes.every(c => (0, filesystem_1.digestOrNull)(this.vault, c.path) === c.afterDigest))
+                return legacyFinish('already_applied', []);
+            this.checkCompared(file);
+            const planned = this.fullPlan(view, file.mutation, file.authorization, graph);
             (0, common_1.check)((0, common_1.canonicalDigest)(planned.changes) === (0, common_1.canonicalDigest)(file.changes), 'plan_invalid', 'The prepared preview no longer matches the vault; prepare again.', {}, common_1.EXIT.conflict);
-            const records = this.checkIntegrity(view, file.changes, planned.slotChanged, new Set(file.separate));
+            const indexOnly = file.action === 'index', first = !view.minimumVersion;
+            const records = indexOnly && !first ? [] : this.checkIntegrity(view, file.changes, planned.slotChanged, new Set(file.separate));
             const changes = file.changes.map(c => ({ path: c.path, content: c.content === null ? null : (0, common_1.fileBytes)(c.content), expected: c.beforeDigest }));
             for (const kind of planned.touched) {
                 const current = (0, filesystem_1.bytes)(this.vault, (0, vault_1.areaIndexPath)(kind));
                 changes.push({ path: (0, vault_1.areaIndexPath)(kind), content: (0, common_1.fileBytes)(view.renderArea(kind, records)), expected: current ? (0, common_1.sha256)(current) : null });
             }
-            this.savePrepared({ ...file, state: 'applying' });
-            return finish('applied', this.storage.transaction(changes));
+            if (!graph) {
+                this.savePrepared({ ...file, state: 'applying' });
+                return legacyFinish('applied', this.storage.transaction(changes));
+            }
+            const nodes = (0, semantic_index_1.nodesAfter)(view, file.changes, records);
+            const activates = first && nodes.size > 0;
+            const keys = new Set();
+            for (const change of file.changes) {
+                if (change.path.startsWith(index_format_1.INDEX_DIR + '/')) {
+                    if (change.beforeDigest === null)
+                        keys.add(change.path.slice(index_format_1.INDEX_DIR.length + 1, -3));
+                    continue;
+                }
+                const before = change.beforeDigest && (0, filesystem_1.bytes)(this.vault, change.path);
+                if (before)
+                    for (const key of (0, record_1.parseHeaderBlock)((0, filesystem_1.utf8)(before)).headers.index_keys ?? [])
+                        keys.add(key);
+                if (change.content !== null)
+                    for (const key of (0, record_1.parseHeaderBlock)(change.content).headers.index_keys ?? [])
+                        keys.add(key);
+            }
+            if (activates) {
+                changes.push({ path: vault_1.ROOT_INDEX, content: (0, common_1.fileBytes)((0, vault_1.renderRoot)(view.kinds, index_format_1.SEMANTIC_INDEX_MINIMUM)), expected: (0, filesystem_1.digestOrNull)(this.vault, vault_1.ROOT_INDEX) });
+                const merge = this.mergeAttributes(true);
+                if (merge)
+                    changes.push(merge);
+            }
+            if (!first || activates)
+                changes.push(...(0, semantic_index_1.projections)(view, nodes, records, keys, activates ? view.kinds : planned.touched, activates || file.changes.some(change => change.path.startsWith(index_format_1.INDEX_DIR + '/'))));
+            const changedPaths = changes.filter(change => (change.content ? (0, common_1.sha256)(change.content) : null) !== change.expected).map(change => change.path).sort();
+            const common = { status: 'applied', handle, changedPaths, authorization: auth };
+            const digestAfter = (p) => {
+                const change = changes.find(change => change.path === p);
+                return change ? change.content === null ? null : (0, common_1.sha256)(change.content) : (0, filesystem_1.digestOrNull)(this.vault, p);
+            };
+            const receipt = indexOnly
+                ? { ...common, indexKeys: file.indexKeys, catalogDigest: digestAfter(semantic_index_1.catalogPath) }
+                : { ...common, recordId: file.record_id, qualityFlags: (0, record_1.describeFlags)(file.quality_flags), indexDigest: (0, common_1.canonicalDigest)({
+                        root: digestAfter(vault_1.ROOT_INDEX), registry: view.registryDigest, areas: [...view.kinds].sort(common_1.compareText).map(kind => [kind, digestAfter((0, vault_1.areaIndexPath)(kind))]),
+                    }) };
+            const path = this.preparedPath(handle);
+            changes.push({ path, expected: (0, common_1.sha256)(this.preparedBytes(file)), content: this.preparedBytes({ ...file, state: 'applied', receipt }) });
+            this.storage.transaction(changes);
+            return receipt;
         }, true);
     }
 }

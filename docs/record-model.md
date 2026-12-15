@@ -7,7 +7,7 @@ JSON schemas and host descriptors use. `npm run check` fails when the generated
 file differs from this document. Prose outside the tables explains the rules;
 only the tables are machine-read.
 
-Identifiers: package `@whyve/context` 0.3.x, common protocol `context-common/v3`,
+Identifiers: package `@whyve/context` 0.4.x, common protocol `context-common/v3`,
 record schemas `context-<kind>/v2`, area index `context-area-index/v2`, root
 index `context-root-index/v2`. Package and schema versions are independent.
 
@@ -95,6 +95,7 @@ optional, D is derived and managed by the core, C is conditionally required.
 | 15 | retired_at | timestamp | C | 0 | Required for history records. |
 | 16 | lifecycle_reason | reason | C | 0 | Required for history records; allowed values are per kind. |
 | 17 | section_delimiter | delimiter | D | 40 | Present only when a section is framed. |
+| 18 | index_keys | string_list | S | 16x64 | Sorted unique semantic index keys. Omitted or empty means unassigned. |
 
 ## 4. Kinds
 

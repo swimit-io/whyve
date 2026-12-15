@@ -258,3 +258,57 @@ test('term vocabulary conflicts in overlapping scopes are rejected; DEC overlap 
     assert.equal(slot.occupants[0].reason, 'term_overlap');
     assert.equal((await w.checkSlot(h.record('term', { scope: 'elsewhere', body: { term: 'vault', definition: 'x' } }))).occupied, false);
 });
+
+test('mutations use the same record path as NFC index rows on a decomposing filesystem', async t => {
+    const { w, vault } = await h.fixture();
+    t.after(() => fs.rmSync(vault, { recursive: true, force: true }));
+
+    const id = await h.capture(w, 'decision', { title: '한글 결정' });
+    const initial = await w.read(id);
+    const original = path.join(vault, initial.path);
+    const useDecomposedFilename = async id => {
+        const file = path.join(vault, (await w.read(id)).path);
+        const decomposed = file.normalize('NFD');
+        assert.notEqual(file, decomposed);
+        fs.renameSync(file, file + '.temp');
+        fs.renameSync(file + '.temp', decomposed);
+        assert.ok(fs.readdirSync(path.dirname(file)).includes(path.basename(decomposed)));
+    };
+    const probe = path.join(vault, '한글');
+    fs.writeFileSync(probe, '');
+    if (!fs.existsSync(probe.normalize('NFD'))) {
+        t.skip('The filesystem treats NFC and NFD as distinct filenames.');
+        return;
+    }
+    assert.equal(initial.path, initial.path.normalize('NFC'));
+    const current = async id => ({ id, expectedDigest: (await w.read(id)).contentDigest });
+    await useDecomposedFilename(id);
+    await h.write(w, { action: 'update', ...await current(id), patch: { summary: '수정된 요약' } });
+    assert.equal((await w.read(id)).headers.summary, '수정된 요약');
+
+    await useDecomposedFilename(id);
+    // Renaming back to the title's existing filename must not allocate a numeric suffix.
+    await h.write(w, { action: 'rename', ...await current(id), title: '한글  결정' });
+    assert.equal((await w.read(id)).path, initial.path);
+    await useDecomposedFilename(id);
+    await h.write(w, { action: 'rename', ...await current(id), title: '바뀐 결정' });
+    assert.equal(fs.existsSync(original), false);
+
+    await useDecomposedFilename(id);
+    const successor = h.record('decision', { title: '새 결정', body: { decision: '새 기록을 채택한다.' } });
+    const comparison = await w.compare({ record: successor, action: 'supersede', targetId: id });
+    const next = await h.write(w, { action: 'supersede', ...await current(id), successor, reason: '새 결정으로 대체' }, {
+        comparison: comparison.receipt,
+        semanticReview: { judgments: [{ id, judgment: 'replace', reason: '새 결정을 승인했다.' }] },
+    });
+    assert.match((await w.read(id)).path, /\/retired\//);
+    await useDecomposedFilename(next.recordId);
+    await h.write(w, { action: 'retire', ...await current(next.recordId), reason: 'withdrawn', note: '철회' });
+    assert.match((await w.read(next.recordId)).path, /\/retired\//);
+
+    const discarded = await h.capture(w, 'observation', { title: '임시 관찰' });
+    await useDecomposedFilename(discarded);
+    await h.write(w, { action: 'discard', ...await current(discarded) });
+    assert.equal((await w.list({ kinds: ['observation'], state: 'all' })).items.length, 0);
+    assert.equal((await w.refresh()).ok, true);
+});

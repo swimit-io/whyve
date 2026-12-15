@@ -33,8 +33,7 @@ var __importStar = (this && this.__importStar) || (function () {
     };
 })();
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.KINDS = exports.sectionText = exports.computeFlags = exports.VaultView = exports.descriptorDigest = exports.areaIndexPath = exports.PROJECTIONS = exports.REGISTRY = exports.ROOT_INDEX = void 0;
-exports.detectFormat = detectFormat;
+exports.KINDS = exports.sectionText = exports.computeFlags = exports.VaultView = exports.descriptorDigest = exports.rootMinimumVersion = exports.detectFormat = exports.areaIndexPath = exports.PROJECTIONS = exports.REGISTRY = exports.ROOT_INDEX = void 0;
 exports.renderRegistry = renderRegistry;
 exports.readRegistry = readRegistry;
 exports.readProjections = readProjections;
@@ -51,7 +50,9 @@ exports.validateRelations = validateRelations;
 exports.slotView = slotView;
 exports.slotRelation = slotRelation;
 exports.validateSlots = validateSlots;
+const index_format_1 = require("./index-format");
 const fs = __importStar(require("node:fs"));
+const path = __importStar(require("node:path"));
 const common_1 = require("./common");
 const filesystem_1 = require("./filesystem");
 const model_1 = require("./model");
@@ -70,17 +71,23 @@ const areaIndexPath = (kind) => `context/${kind}/${kind}.index.md`;
 exports.areaIndexPath = areaIndexPath;
 const title = (kind) => kind[0].toUpperCase() + kind.slice(1);
 const escapeCatalog = (v) => v.replace(/[\\·\[\]]/g, '\\$&');
-function detectFormat(root) {
+function rootMetadata(root) {
     const raw = (0, filesystem_1.bytes)(root, exports.ROOT_INDEX);
     if (!raw)
-        return 'none';
-    const schema = /^schema: "([^"]+)"$/m.exec((0, filesystem_1.utf8)(raw).split('\n---\n')[0])?.[1];
-    if (schema === model_1.MODEL.root_index_schema)
-        return 'v3';
+        return { format: 'none' };
+    const text = (0, filesystem_1.utf8)(raw), header = text.split('\n---\n')[0];
+    const schema = /^schema: "([^"]+)"$/m.exec(header)?.[1];
+    const minimumVersion = (0, index_format_1.minimumIndexVersion)(header, schema);
+    if (schema === model_1.MODEL.root_index_schema || schema === index_format_1.ACTIVE_ROOT_SCHEMA)
+        return { format: 'v3', minimumVersion, text };
     if (schema === 'context-root-index/v1')
-        return 'v2';
+        return { format: 'v2' };
     return (0, common_1.fail)('index_noncanonical', 'Unknown root index schema.', { schema }, common_1.EXIT.integrity);
 }
+const detectFormat = (root) => rootMetadata(root).format;
+exports.detectFormat = detectFormat;
+const rootMinimumVersion = (root) => rootMetadata(root).minimumVersion;
+exports.rootMinimumVersion = rootMinimumVersion;
 // ------------------------------------------------------------------ v3 catalog files
 const descriptorDigest = (kind) => (0, common_1.canonicalDigest)((0, model_1.spec)(kind));
 exports.descriptorDigest = descriptorDigest;
@@ -107,9 +114,9 @@ function readProjections(root) {
     (0, common_1.check)(value.schema === 'whyve-index-projections/v1' && Array.isArray(value.keys) && value.keys.length <= 8 && value.keys.every((k) => typeof k === 'string' && (0, record_1.isHostKey)(k)) && new Set(value.keys).size === value.keys.length && Object.keys(value).length === 2, 'projections_invalid', 'index-projections.json must list at most eight unique namespace.name keys.', {}, common_1.EXIT.integrity);
     return [...value.keys].sort(common_1.compareText);
 }
-function renderRoot(kinds) {
+function renderRoot(kinds, minimumVersion) {
     const rows = [...kinds].sort(common_1.compareText).map(k => `- [${title(k)}](${k}/${k}.index.md) · ${k} · ${escapeCatalog((0, model_1.spec)(k).summary)}`);
-    return ['---', `schema: ${JSON.stringify(model_1.MODEL.root_index_schema)}`, `protocol: ${JSON.stringify(model_1.MODEL.protocol)}`, 'summary: "Catalog of shared project context areas"', '---', '', '# Context', '', '## Areas',
+    return ['---', `schema: ${JSON.stringify(minimumVersion ? index_format_1.ACTIVE_ROOT_SCHEMA : model_1.MODEL.root_index_schema)}`, `protocol: ${JSON.stringify(model_1.MODEL.protocol)}`, ...(minimumVersion ? [`min_whyve_version: ${JSON.stringify(minimumVersion)}`] : []), 'summary: "Catalog of shared project context areas"', '---', '', '# Context', '', '## Areas',
         '<!-- BEGIN CONTEXT GENERATED:areas -->', ...rows, '<!-- END CONTEXT GENERATED:areas -->', ''].join('\n');
 }
 function rootKinds(text) {
@@ -146,7 +153,7 @@ function listRecordPaths(root, kind) {
             if (!item.name.endsWith('.md') || item.name.endsWith('.index.md'))
                 continue;
             (0, common_1.check)(item.isFile() && !item.isSymbolicLink(), 'path_unsafe', 'Records must be regular files.', { path: directory + '/' + item.name }, common_1.EXIT.integrity);
-            out.push(directory + '/' + item.name);
+            out.push(directory + '/' + (0, filesystem_1.canonicalFileName)(target, item.name));
         }
     }
     return out.sort(common_1.compareText);
@@ -187,6 +194,7 @@ function rowOf(loaded, projections = []) {
 class VaultView {
     root;
     format;
+    minimumVersion;
     kinds;
     projections;
     legacy = [];
@@ -195,7 +203,9 @@ class VaultView {
     /** `repair` reads a v3 vault whose registry or root index is damaged, using the given kinds. */
     constructor(root, repair) {
         this.root = root;
-        this.format = detectFormat(root);
+        const metadata = rootMetadata(root);
+        this.format = metadata.format;
+        this.minimumVersion = metadata.minimumVersion;
         (0, common_1.check)(this.format !== 'none', 'context_root_missing', 'Context root index is missing. Initialize Whyve first ($whyve:init in Codex, /whyve:init in Claude Code, or whyve init).', { path: exports.ROOT_INDEX }, common_1.EXIT.notFound);
         if (this.format === 'v3' && repair) {
             this.kinds = [...repair.kinds].sort(common_1.compareText);
@@ -206,7 +216,7 @@ class VaultView {
             this.kinds = registry.kinds;
             this.outdated = registry.outdated;
             this.registryDigest = registry.digest;
-            const listed = rootKinds((0, filesystem_1.readText)(root, exports.ROOT_INDEX));
+            const listed = rootKinds(metadata.text);
             (0, common_1.check)(listed.join() === this.kinds.join(), 'index_stale', 'Root index areas differ from the owner registry. Run refresh --fix (whyve refresh --fix, or context_cli.mjs refresh --fix in the plugin).', {}, common_1.EXIT.integrity);
         }
         else {
@@ -234,7 +244,11 @@ class VaultView {
     }
     load(relative, kind) {
         const content = (0, filesystem_1.readText)(this.root, relative);
-        return this.format === 'v3' ? loadV3(relative, content, kind) : loadV2(relative, content, this.legacyArea(kind));
+        if (this.format === 'v2')
+            return loadV2(relative, content, this.legacyArea(kind));
+        const directory = path.posix.dirname(relative);
+        const name = (0, filesystem_1.canonicalFileName)(path.join(this.root, directory), path.posix.basename(relative));
+        return loadV3(directory + '/' + name, content, kind);
     }
     paths(kind) { return this.format === 'v3' ? listRecordPaths(this.root, kind) : (0, catalog_1.listArtifactPaths)(this.root, kind); }
     /** Every record of the selected kinds, with pending changes overlaid (null deletes). */

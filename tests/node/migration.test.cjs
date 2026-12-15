@@ -103,7 +103,7 @@ test('a plan is refused when the vault changed, when it was edited, or when the 
     const { vault } = h.v2Copy(), plans = planDir();
     const dry = cli('migrate-project', vault, '--to-format', 'context-common/v3', '--plan-dir', plans, '--dry-run');
     const planFile = dry.result.plan_file, text = fs.readFileSync(planFile, 'utf8');
-    fs.writeFileSync(planFile, text.replace('"runtime":"0.3.0"', '"runtime":"9.9.9"'));
+    fs.writeFileSync(planFile, text.replace('"runtime":"' + require('../../package.json').version + '"', '"runtime":"9.9.9"'));
     assert.equal(cli('migrate-project', vault, '--to-format', 'context-common/v3', '--plan-dir', plans, '--apply-plan', planFile).error.code, 'plan_invalid');
     fs.writeFileSync(planFile, text);
     const snap = fs.readdirSync(path.join(vault, 'context/snapshot')).find(n => !n.endsWith('.index.md'));

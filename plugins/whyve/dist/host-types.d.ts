@@ -35,6 +35,7 @@ export type Authorization = UserAuthorization | PolicyAuthorization;
 export type BodyValue = string | string[];
 export type KindBody = Record<string, BodyValue>;
 export interface RecordInput {
+    indexKeys?: string[];
     kind: Kind;
     title: string;
     scope: string;
@@ -48,6 +49,7 @@ export interface RecordInput {
     headers?: Record<string, HeaderValue>;
 }
 export interface RecordPatch {
+    indexKeys?: string[];
     title?: string;
     summary?: string;
     keywords?: string[];
@@ -67,16 +69,61 @@ export interface RecordPatch {
         unset?: string[];
     };
 }
-export type Mutation = {
+export interface IndexChanges {
+    indexOps?: IndexOp[];
+    indexActor?: string;
+    catalogDigest?: Digest;
+}
+export type IndexOp = {
+    action: 'index_create';
+    indexKey: string;
+    name: string;
+    aliases?: string[];
+    summary: string;
+    scopeBody: string;
+} | {
+    action: 'index_update';
+    indexKey: string;
+    patch: {
+        name?: string;
+        summary?: string;
+        scopeBody?: string;
+        aliases?: {
+            add?: string[];
+            remove?: string[];
+        };
+    };
+};
+export type IndexMutation = {
+    action: 'index';
+    indexOps: IndexOp[];
+    indexActor: string;
+    catalogDigest: Digest;
+};
+export interface IndexCatalogItem {
+    index_key: string;
+    name: string;
+    aliases: string[];
+    summary: string;
+    neighbors: {
+        key: string;
+        note: string;
+    }[];
+}
+export interface IndexCatalog {
+    items: IndexCatalogItem[];
+    catalogDigest: Digest;
+}
+export type Mutation = IndexChanges & {
     action: 'capture';
     record: RecordInput;
     id?: string;
-} | {
+} | IndexChanges & {
     action: 'update';
     id: string;
     expectedDigest: Digest;
     patch: RecordPatch;
-} | {
+} | IndexChanges & {
     action: 'supersede';
     id: string;
     expectedDigest: Digest;
@@ -139,6 +186,8 @@ export interface ListFilters {
     };
 }
 export interface ListOptions extends ListFilters, PageOptions {
+    indexKeys?: string[];
+    match?: "all" | "any";
     order?: 'default' | 'recent';
     /** Tolerant listing skips an invalid area index and reports partial coverage. */
     strictIndex?: boolean;
@@ -163,6 +212,10 @@ export interface Row {
     rawLine: string;
 }
 export interface Coverage {
+    indexKeys?: string[];
+    match?: "all" | "any";
+    unindexedCount?: number;
+    unqueriedIndexKeys?: string[];
     requestedFilters: string[];
     queriedKinds: Kind[];
     unqueried: {
@@ -192,6 +245,7 @@ export interface RowPage {
         code: string;
         kind?: string;
         id?: string;
+        indexKey?: string;
     }[];
 }
 export interface HeaderSearchOptions extends ListFilters, PageOptions {
@@ -230,6 +284,7 @@ export interface ReadOptions {
     raw?: boolean;
 }
 export interface RecordRead {
+    indexKeys: string[];
     schema: 'whyve-record/v3';
     format: 'context-common/v3' | 'context-common/v2';
     id: string;
@@ -418,6 +473,28 @@ export type PrepareRequest = {
     preparedHandle: string;
     authorization: Authorization;
 };
+export interface IndexPreview {
+    status: 'prepared' | 'needs_approval';
+    handle: `iprep_${string}`;
+    action: 'index';
+    indexKeys: string[];
+    preview: {
+        files: PreviewFile[];
+    };
+    reason?: string;
+}
+export interface IndexPrepareRequest {
+    mutation: IndexMutation;
+    authorization: Authorization;
+}
+export interface IndexWriteReceipt {
+    status: 'applied' | 'already_applied';
+    handle: string;
+    indexKeys: string[];
+    catalogDigest: Digest;
+    changedPaths: string[];
+    authorization: WriteReceipt['authorization'];
+}
 export interface WriteReceipt {
     status: 'applied' | 'already_applied';
     handle: string;
@@ -469,6 +546,13 @@ export interface WhyveHost {
         stale: string[];
     }>;
     compare(request: CompareRequest): Promise<ComparisonPage>;
+    catalog(): Promise<IndexCatalog>;
+    applyIndex(handle: string): Promise<IndexWriteReceipt>;
+    prepare(request: IndexPrepareRequest): Promise<IndexPreview>;
+    prepare(request: {
+        preparedHandle: `iprep_${string}`;
+        authorization: Authorization;
+    }): Promise<IndexPreview>;
     prepare(request: PrepareRequest): Promise<PrepareResult>;
     apply(handle: string): Promise<WriteReceipt>;
 }

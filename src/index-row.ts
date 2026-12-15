@@ -1,4 +1,4 @@
-import { check, EXIT, requireId } from './common';
+import { check, EXIT, fail, filename, requireId } from './common';
 import { isKind } from './model';
 import type { HeaderValue, RowFields, Kind, RecordState } from './host-types';
 
@@ -32,6 +32,12 @@ function split(text: string, separator: string): string[] {
 const unescape = (v: string) => v.replace(/\\(.)/g, '$1');
 export interface ParsedRow { fields: Omit<RowFields, 'path'> & { relativePath: string }; rawLine: string }
 export function parseRow(line: string): ParsedRow {
+    return parseIndexRow(line, false);
+}
+export function parseNodeRow(line: string): ParsedRow {
+    return parseIndexRow(line, true);
+}
+function parseIndexRow(line: string, nodeList: boolean): ParsedRow {
     const invalid = (reason: string): never => check(false, 'index_row_invalid', `Malformed index row: ${reason}.`, { line: line.slice(0, 200) }, EXIT.integrity) as never;
     if (!line.startsWith('- [')) invalid('expected "- [title](path)"');
     let i = 3, title = '';
@@ -43,9 +49,25 @@ export function parseRow(line: string): ParsedRow {
     if (line[i] !== ']' || line[i + 1] !== '(') invalid('missing path');
     const close = line.indexOf(')', i + 2);
     if (close < 0) invalid('unterminated path');
+    const unsafePath = () => nodeList
+        ? fail('path_unsafe', 'Semantic index link must stay within its record area.', { line: line.slice(0, 200) }, EXIT.integrity)
+        : invalid('path escapes its area');
     let relativePath: string;
-    try { relativePath = decodeURIComponent(line.slice(i + 2, close)); } catch { return invalid('invalid percent-encoding'); }
-    if (!/^(?:retired\/)?[^/\\]+\.md$/.test(relativePath) || relativePath.split('/').some(p => p === '.' || p === '..')) invalid('path escapes its area');
+    try { relativePath = decodeURIComponent(line.slice(i + 2, close)); }
+    catch { return nodeList ? unsafePath() : invalid('invalid percent-encoding'); }
+    let linkedKind: string | undefined;
+    if (nodeList) {
+        const prefix = /^\.\.\/([a-z]+)\//.exec(relativePath);
+        if (!prefix || !isKind(prefix[1])) return unsafePath();
+        linkedKind = prefix[1];
+        relativePath = relativePath.slice(prefix[0].length);
+    }
+    if (!/^(?:retired\/)?[^/\\]+\.md$/.test(relativePath)) return unsafePath();
+    if (nodeList) {
+        // Lexical validation keeps read-only discovery from opening record files.
+        try { filename(relativePath.split('/').at(-1)!); }
+        catch { return unsafePath(); }
+    }
     const rest = line.slice(close + 1);
     if (!rest.startsWith(' · ')) invalid('missing summary separator');
     const columns = split(rest.slice(3), ' · ');
@@ -64,6 +86,7 @@ export function parseRow(line: string): ParsedRow {
     const id = values.get('id')!, kind = values.get('kind')!, state = values.get('state')!;
     requireId(id);
     if (!isKind(kind) || !['current', 'history'].includes(state)) invalid('invalid kind or state');
+    if (linkedKind !== undefined && linkedKind !== kind) return unsafePath();
     if ((state === 'history') !== relativePath.startsWith('retired/')) invalid('state does not match path');
     const keywordsRaw = values.get('keywords')!;
     return {

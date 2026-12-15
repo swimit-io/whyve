@@ -1,6 +1,6 @@
 {
   "name": "whyve",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Keep project decisions, their reasons, and other project context across AI agent sessions, stored as Markdown files in your project.",
   "author": {
     "name": "Jinwuk Lee",

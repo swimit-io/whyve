@@ -30,6 +30,11 @@ interface HeaderBlock {
     closing: number;
 }
 export declare function parseHeaderBlock(text: string): HeaderBlock;
+export declare function parseIndexNodeHeaders(text: string): {
+    headers: Record<string, unknown>;
+    lines: string[];
+    closing: number;
+};
 export declare function parseRecordText(text: string): StoredRecord;
 export declare function validateBody(record: StoredRecord): void;
 export declare function bodyBytes(record: StoredRecord): number;

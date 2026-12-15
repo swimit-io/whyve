@@ -10,6 +10,7 @@ exports.renderSource = renderSource;
 exports.parseSource = parseSource;
 exports.validateSource = validateSource;
 exports.parseHeaderBlock = parseHeaderBlock;
+exports.parseIndexNodeHeaders = parseIndexNodeHeaders;
 exports.parseRecordText = parseRecordText;
 exports.validateBody = validateBody;
 exports.bodyBytes = bodyBytes;
@@ -23,6 +24,7 @@ exports.recordFromInput = recordFromInput;
 exports.slug = slug;
 exports.baseFilename = baseFilename;
 exports.allocateFilename = allocateFilename;
+const index_format_1 = require("./index-format");
 const common_1 = require("./common");
 const model_1 = require("./model");
 Object.defineProperty(exports, "KINDS", { enumerable: true, get: function () { return model_1.KINDS; } });
@@ -131,6 +133,8 @@ function validateHostHeaders(headers) {
     (0, common_1.check)(total <= model_1.LIMITS.custom_header_bytes, 'custom_header_invalid', `Host headers exceed ${model_1.LIMITS.custom_header_bytes} bytes.`, { bytes: total });
 }
 function validateHeaders(headers) {
+    if (headers.index_keys !== undefined)
+        (0, index_format_1.indexKeys)(headers.index_keys, true);
     const kind = headers.kind;
     (0, common_1.check)((0, model_1.isKind)(kind), 'schema_invalid', 'Header kind is missing or unknown.', { field: 'kind' });
     const specs = headerSpecs(kind), known = new Set(specs.map(s => s.key));
@@ -204,6 +208,12 @@ function validateSource(entry) {
 const sameSource = (a, b) => a.relation === b.relation && a.ref === b.ref && (a.note ?? null) === (b.note ?? null);
 exports.sameSource = sameSource;
 function parseHeaderBlock(text) {
+    return parseHeaders(text, () => false);
+}
+function parseIndexNodeHeaders(text) {
+    return parseHeaders(text, key => key === 'neighbors');
+}
+function parseHeaders(text, allowsObjects) {
     (0, common_1.check)(!text.startsWith('﻿'), 'header_invalid', 'UTF-8 BOM is not supported.');
     (0, common_1.check)(!text.includes('\r'), 'header_invalid', 'Stored records must use LF newlines.');
     const lines = text.split('\n'), closing = lines.indexOf('---', 1);
@@ -220,7 +230,7 @@ function parseHeaderBlock(text) {
         catch {
             (0, common_1.fail)('header_invalid', 'Header value must be compact JSON.', { key });
         }
-        (0, common_1.check)((typeof value === 'string' || (Array.isArray(value) && value.every(v => typeof v === 'string'))) && JSON.stringify(value) === raw, 'header_invalid', 'Header values must be compact JSON strings or arrays of strings.', { key });
+        (0, common_1.check)((typeof value === 'string' || (Array.isArray(value) && (allowsObjects(key) || value.every(v => typeof v === 'string')))) && JSON.stringify(value) === raw, 'header_invalid', 'Header values must be compact JSON strings or arrays of strings.', { key });
         Object.defineProperty(headers, key, { value, enumerable: true, writable: true, configurable: true });
     }
     return { headers, lines, closing };
@@ -410,7 +420,7 @@ function deriveSummary(text, title) {
     const collapsed = line.replace(/\s+/g, ' ');
     return (0, common_1.codepoints)(collapsed) <= 280 ? collapsed : [...collapsed].slice(0, 279).join('') + '…';
 }
-const INPUT_FIELDS = ['kind', 'title', 'scope', 'key', 'summary', 'keywords', 'tags', 'body', 'sources', 'headers'];
+const INPUT_FIELDS = ['kind', 'title', 'scope', 'key', 'summary', 'keywords', 'tags', 'body', 'sources', 'headers', 'indexKeys'];
 function authorizationSources(authorization) {
     if (authorization.source === 'policy')
         return [{ relation: 'authorization', ref: 'policy', note: [...authorization.reason.replace(/\s+/g, ' ').trim()].slice(0, 500).join('').trim() || 'policy' }];
@@ -490,6 +500,11 @@ function recordFromInput(input, options) {
         (0, common_1.check)(input.key === undefined, 'key_invalid', `${kind} records do not take a key; omit key.`);
     if (input.keywords?.length)
         headers.keywords = input.keywords;
+    if (input.indexKeys !== undefined) {
+        const keys = (0, index_format_1.indexKeys)(input.indexKeys);
+        if (keys.length)
+            headers.index_keys = keys;
+    }
     if (input.tags?.length)
         headers.tags = input.tags;
     headers.created_at = options.now;

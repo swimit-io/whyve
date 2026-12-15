@@ -1,7 +1,45 @@
 # Changelog
 
-Whyve (formerly Bobbin) ships as a single package with a single version number. The historical 0.2.0–0.15.0 entries at the end describe Context Plugins release sets, whose component versions could differ; Whyve 0.3.0 (2026-09-26) restarts the product line and is unrelated to the historical Context Plugins 0.3.0.
+Whyve (formerly Bobbin) ships as a single package with a single version number. The historical 0.2.0–0.15.0 entries at the end describe Context Plugins release sets, whose component versions could differ; Whyve 0.3.0 (2026-09-26) restarts the product line, so Whyve 0.3.0 and 0.4.0 are unrelated to the historical Context Plugins releases with the same numbers.
 
+
+## 0.4.0 — Find records by meaning with semantic indexes — 2026-12-15
+
+The protocol stays `context-common/v3`, and vaults that do not use semantic
+indexes are unchanged. **Upgrade every client of a shared vault before the first
+semantic index write:** that write changes the root index to
+`context-root-index/v3` with `min_whyve_version: "0.4.0"`, and Whyve 0.3.0 cannot
+open the vault afterwards. See [Compatibility](docs/compatibility.md#shared-vaults-using-semantic-indexes).
+
+### Added
+
+- Semantic index keys: a shared vocabulary of named topics, each with aliases and
+  a scope summary. Your agent picks the keys by meaning; Whyve validates them and
+  maintains the catalog and record lists. A record can have up to 16 keys.
+- `catalog()` / `whyve catalog` returns the whole vocabulary. `list` and
+  `searchHeaders` accept `indexKeys` with `match: "all"` (default) or `"any"`;
+  in the CLI, use `whyve list --index-key KEY --match all|any`.
+- `coverage.unindexedCount` reports Current records that have no key yet, so the
+  agent knows when to follow up with exact filters. `read(id)` returns `indexKeys`.
+- Captures, updates and supersedes can assign `indexKeys`, and can create or update
+  index nodes in the same approved write. For node-only changes, prepare
+  `action: "index"` and pass the `iprep_` handle to `applyIndex()` or `whyve apply`.
+- The context skill and recording policy tell agents how to choose, reuse and
+  create keys.
+
+### Changed
+
+- In explicit mode, a policy decision of `record` can authorize node-only index
+  changes. Changes to records still need user approval.
+- `refresh --fix` also rebuilds the catalog and the semantic index record lists.
+
+### Fixed
+
+- Record writes now work when the filesystem reports a filename in decomposed
+  Unicode (NFD), as can happen with Korean titles on macOS. Renaming such a record
+  back to its own title no longer adds a numeric suffix.
+- On Windows, the lock folder permission check no longer blocks every write. This
+  fix reached the public repository after the `v0.3.0` tag.
 
 ## 0.3.0 — Plain records; your agent judges meaning — 2026-09-26
 

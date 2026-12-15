@@ -53,6 +53,14 @@ function run(executable, args, options = {}) {
     assert.deepEqual(compared.result.receipt.mandatory, [captured.result.receipt.recordId]);
     assert.equal(wrapped('decision/scripts/decision_cli.mjs', ['read', captured.result.receipt.recordId]).result.sections.Decision, 'Use local files.');
     assert.equal(wrapped('context/scripts/context_cli.mjs', ['doctor']).result.record_count, 1);
+    const catalog = wrapped('context/scripts/context_cli.mjs', ['catalog']).result;
+    fs.writeFileSync(input, JSON.stringify({ mutation: { action: 'index', indexActor: 'package-test',
+        catalogDigest: catalog.catalogDigest, indexOps: [{ action: 'index_create', indexKey: 'storage', name: 'Storage',
+            summary: 'Local storage', scopeBody: 'Decisions about storage.' }] } }));
+    const nodePreview = wrapped('context/scripts/context_cli.mjs', ['prepare', '--input', input, '--policy-decision', 'record', '--policy-reason', 'Maintain index.']).result;
+    assert.match(nodePreview.handle, /^iprep_/);
+    assert.deepEqual(wrapped('context/scripts/context_cli.mjs', ['apply', nodePreview.handle]).result.indexKeys, ['storage']);
+    assert.equal(wrapped('context/scripts/context_cli.mjs', ['list', '--index-key', 'storage']).result.coverage.unindexedCount, 1);
     const guidance = run(process.execPath, ['--test', path.join(root, 'tests/node/guidance.test.cjs')], { env: { ...process.env, WHYVE_TEST_PACKAGE_ROOT: packageRoot } });
     fs.writeFileSync(path.join(consumer, 'consumer.ts'), "import {createWhyve,canonicalScope,scopesOverlap} from '@whyve/context'; import type {RecordInput,PrepareResult,RowPage,RecordRead,ComparisonPage,SlotPage,WriteReceipt} from '@whyve/context'; const w=createWhyve({vault:'/an/existing/directory'}); const record:RecordInput={kind:'decision',title:'Storage',scope:canonicalScope('Package'),key:'storage',body:{decision:'Use local files.'}}; const prepared:Promise<PrepareResult>=w.prepare({mutation:{action:'capture',record},authorization:{source:'user'}}); const applied=async(h:string):Promise<WriteReceipt>=>w.apply(h); const listed:Promise<RowPage>=w.list({kinds:['decision'],state:'all',limit:100}); const read:Promise<RecordRead>=w.read('ctx_...'); const compared:Promise<ComparisonPage>=w.compare({record}); const slot:Promise<SlotPage>=w.checkSlot(record,{limit:1}); void scopesOverlap('a','a/b'); void prepared; void applied; void listed; void read; void compared; void slot;\n");
     const result = { ok: true, version, tarball, integrity: packed.integrity, files: packed.files.length, package_bytes: packed.size, node: nodeResult, esm_import: imported.trim(), typescript_consumer: true, plugin_flow: true, shipped_guidance: guidance.trim() };

@@ -138,3 +138,7 @@ Whyve는 Apache-2.0 오픈소스이며 한 사람이 만들고 유지합니다. 
 - 기록 형식: [docs/record-model.md](docs/record-model.md) (영문)
 - 호환성: [docs/compatibility.md](docs/compatibility.md) (영문)
 - 버전별 변경: [CHANGELOG.md](CHANGELOG.md) (영문), 업그레이드: [MIGRATION.md](MIGRATION.md) (영문)
+
+## 의미 인덱스로 탐색하기
+
+`whyve catalog`의 이름·별칭·범위 요약으로 키를 고른 뒤 `whyve list --index-key content --index-key revenue-model --match all`과 `whyve read ID`로 본문을 확인합니다. 아직 배정되지 않은 기록은 기존 정확 필터로 찾을 수 있습니다. 의미 인덱스를 처음 저장하면 공유 볼트의 최소 와이브 버전이 **0.4.0**으로 설정됩니다. [Node API](docs/node-api.ko.md#의미-인덱스)에서 입력과 승인 규칙을 확인할 수 있습니다.

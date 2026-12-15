@@ -1,6 +1,6 @@
 # Node.js core and CLI
 
-Whyve 0.3.0 provides a reusable TypeScript core for the `context-common/v3`
+Whyve 0.4.0 provides a reusable TypeScript core for the `context-common/v3`
 record convention. One `@whyve/context` package contains the core, compiled CLI,
 type declarations and agent entrypoints. It needs Node.js **20.20.0 or newer** and
 has no runtime dependencies or native addons, and doesn't require Python,
@@ -16,7 +16,7 @@ npm test
 npm pack --pack-destination /path/to/packages
 
 # In an independent consumer. This installs the tarball, not a checkout symlink.
-npm install /path/to/packages/whyve-context-0.3.0.tgz
+npm install /path/to/packages/whyve-context-0.4.0.tgz
 npx --no-install whyve init --vault /path/to/existing/vault --features decision,intent,document
 npx --no-install whyve list --vault /path/to/existing/vault --kind decision
 ```
@@ -163,3 +163,24 @@ process, a utility process or a Node worker (preferable for large vaults; file
 work is synchronous, lock waiting is asynchronous). Route renderer access through
 your own IPC. Keep the writable vault outside the read-only ASAR; Whyve needs no
 `asarUnpack` or native rebuild.
+
+## Semantic index
+
+`catalog()` returns every Current node and a `catalogDigest`. Pass `indexKeys` to
+`list()` with `match: "all"` (intersection, the default) or `"any"` (union).
+The result reports Current unassigned records in `coverage.unindexedCount`
+across queried kinds. The existing exact filters still cover those records.
+`read(id).indexKeys` is always an array.
+
+Add `indexKeys` to the capture record, supersede successor, or update patch.
+An omitted update field preserves the assignment and an empty array clears it.
+For node changes, attach `indexOps` (create/update), `indexActor` and
+`catalogDigest` to the mutation. Bundled changes follow the record approval.
+For node-only maintenance, use `mutation.action: "index"`; the dedicated
+`iprep_` handle goes to `applyIndex()`. A node-only policy decision of
+`record` also works in explicit mode. Record handles still go to `apply()`
+and return `WriteReceipt.recordId`.
+
+If an index write returns `stale_input`, refresh the catalog and prepare the
+operation again. `refresh --fix` rebuilds projections from canonical files.
+Semantic index writes are supported on local v3 vaults.

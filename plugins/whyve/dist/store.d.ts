@@ -1,5 +1,6 @@
+import type { IndexCatalog, IndexPrepareRequest, IndexPreview, IndexWriteReceipt } from './host-types';
 import { ObjectValue } from './common';
-import type { HeaderValue, RecordInput, ListOptions, RowPage, HeaderSearchOptions, IdPage, ReadOptions, RecordRead, ComparisonReceipt, CompareRequest, ComparisonPage, SlotPage, PrepareRequest, PrepareResult, WriteReceipt, Capabilities, Status, WhyveHost, PageOptions } from './host-types';
+import type { HeaderValue, Authorization, RecordInput, ListOptions, RowPage, HeaderSearchOptions, IdPage, ReadOptions, RecordRead, ComparisonReceipt, CompareRequest, ComparisonPage, SlotPage, PrepareRequest, PrepareResult, WriteReceipt, Capabilities, Status, WhyveHost, PageOptions } from './host-types';
 export type ApprovalMode = 'explicit' | 'auto' | 'adaptive';
 export type Feature = 'decision' | 'assumption' | 'term' | 'intent' | 'document';
 export interface WhyveOptions {
@@ -19,6 +20,7 @@ export declare class Whyve implements WhyveHost {
     readonly project: string;
     private readonly storage;
     private readonly projectStorage;
+    private readonly explicitVault;
     constructor(options: WhyveOptions);
     private locked;
     private view;
@@ -32,6 +34,8 @@ export declare class Whyve implements WhyveHost {
     recoverRuntime(): Promise<ObjectValue>;
     initialize(options?: InitializeOptions): Promise<ObjectValue>;
     /** Verifies records, links, slots and indexes. With fix, regenerates indexes and the registry from records. */
+    private mergeAttributes;
+    catalog(): Promise<IndexCatalog>;
     refresh(fix?: boolean): Promise<ObjectValue>;
     private selectKinds;
     private filterRows;
@@ -63,12 +67,27 @@ export declare class Whyve implements WhyveHost {
     /** Returns null when writing may proceed, or the review the caller still owes. */
     private reviewGate;
     private checkAuthorization;
+    private graphInput;
+    private requireLocalIndex;
+    private fullPlan;
+    private checkGraphPreconditions;
     private preparedPath;
+    private preparedBytes;
     private savePrepared;
     private loadPrepared;
     private cleanupPrepared;
+    private preview;
+    prepare(request: IndexPrepareRequest): Promise<IndexPreview>;
+    prepare(request: {
+        preparedHandle: `iprep_${string}`;
+        authorization: Authorization;
+    }): Promise<IndexPreview>;
     prepare(request: PrepareRequest): Promise<PrepareResult>;
+    private checkBinding;
+    private checkCompared;
     private approvePrepared;
     apply(handle: string): Promise<WriteReceipt>;
+    applyIndex(handle: string): Promise<IndexWriteReceipt>;
+    private applyPrepared;
 }
 export declare function createWhyve(options: WhyveOptions): Whyve;
