@@ -3,6 +3,15 @@
 Whyve (formerly Bobbin) ships as a single package with a single version number. The historical 0.2.0–0.15.0 entries at the end describe Context Plugins release sets, whose component versions could differ; Whyve 0.3.0 (2026-09-26) restarts the product line, so Whyve 0.3.0 and 0.4.0 are unrelated to the historical Context Plugins releases with the same numbers.
 
 
+## 0.5.0 — Preserve record timestamps and fix latest-first sorting — 2026-12-29
+
+### Fixed
+
+- Changing only a record's semantic index keys preserves the record's modification
+  timestamp. An index-only edit no longer moves the record to the top of latest-first results.
+- Latest-first queries compare timestamps as instants, so results sort correctly
+  across different UTC offsets.
+
 ## 0.4.0 — Find records by meaning with semantic indexes — 2026-12-15
 
 The protocol stays `context-common/v3`, and vaults that do not use semantic

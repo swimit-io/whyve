@@ -1,4 +1,4 @@
-# Compatibility contract (Whyve 0.4.0, `context-common/v3`)
+# Compatibility contract (Whyve 0.5.0, `context-common/v3`)
 
 Identifiers: package `@whyve/context` 0.4.x, protocol `context-common/v3`, record
 schemas `context-<kind>/v2`, area index `context-area-index/v2`, root index
@@ -104,7 +104,7 @@ model behavior of the installed plugin.
 
 ## Shared vaults using semantic indexes
 
-Whyve 0.4.0 keeps the `context-common/v3` protocol. A vault that has never
+Whyve 0.5.0 keeps the `context-common/v3` protocol. A vault that has never
 used semantic indexes retains its v2 root index schema. The first successful
 semantic write changes the root schema to `context-root-index/v3` and sets
 `min_whyve_version: "0.4.0"`. Upgrade all clients of the shared vault before

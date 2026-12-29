@@ -505,7 +505,9 @@ class Whyve {
                 selected.applied.push('headers');
             }
             const recent = (o.order ?? 'default') === 'recent', rank = (s) => s === 'current' ? 0 : 1;
-            rows.sort(recent ? (a, b) => (0, common_1.compareText)(b.fields.updatedAt || b.fields.createdAt, a.fields.updatedAt || a.fields.createdAt) || (0, common_1.compareText)(a.fields.id, b.fields.id)
+            // Stored offsets can differ, so recency compares instants rather than timestamp text.
+            const instant = (row) => Date.parse(row.fields.updatedAt || row.fields.createdAt) || 0;
+            rows.sort(recent ? (a, b) => instant(b) - instant(a) || (0, common_1.compareText)(a.fields.id, b.fields.id)
                 : (a, b) => (0, common_1.compareText)(a.fields.kind, b.fields.kind) || rank(a.fields.state) - rank(b.fields.state) || (0, common_1.compareText)(a.fields.createdAt, b.fields.createdAt) || (0, common_1.compareText)(a.fields.id, b.fields.id));
             const graph = selected.graph;
             const graphCoverage = graph && graphRequest && { indexKeys: graphRequest.keys, match: graphRequest.match, unindexedCount: graph.unindexedCount, unqueriedIndexKeys: graph.missing };
@@ -1021,7 +1023,10 @@ class Whyve {
                             record.sources.push(entry);
                 }
                 let content = (0, record_1.renderRecord)(record);
-                if (content !== loaded.content) {
+                // Index keys only help find a record. Assigning or clearing them alone keeps its update time.
+                const unindexed = ({ headers: { index_keys: _, ...headers }, ...rest }) => (0, record_1.renderRecord)({ ...rest, headers });
+                const indexOnly = patch.indexKeys !== undefined && unindexed(record) === unindexed(loaded.record);
+                if (content !== loaded.content && !indexOnly) {
                     h.updated_at = now;
                     content = (0, record_1.renderRecord)(record);
                 }

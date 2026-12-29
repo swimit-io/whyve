@@ -86,7 +86,7 @@ optional, D is derived and managed by the core, C is conditionally required.
 | 6 | keywords | string_list | S | 12x40 | Exact-item filter; projected to the area index. |
 | 7 | tags | string_list | S | 12x40 | Header search only. |
 | 8 | created_at | timestamp | H | 0 | Set by the core; immutable. |
-| 9 | updated_at | timestamp | D | 0 | Set by the core when a record changes; never earlier than created_at. |
+| 9 | updated_at | timestamp | D | 0 | Set by the core when a record changes; never earlier than created_at. Changing only `index_keys` does not set or move it. |
 | 10 | quality_flags | string_list | D | 32x60 | Diagnostic codes. They never change authority or approval. |
 | 11 | id | id | H | 0 | `ctx_` plus lowercase UUIDv4 hex; immutable. |
 | 12 | schema | schema | H | 0 | `context-<kind>/v2`. |

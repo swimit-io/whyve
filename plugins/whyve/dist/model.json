@@ -68,7 +68,7 @@
             "key": "updated_at",
             "type": "timestamp",
             "class": "D",
-            "rule": "Set by the core when a record changes; never earlier than created_at."
+            "rule": "Set by the core when a record changes; never earlier than created_at. Changing only index_keys does not set or move it."
         },
         {
             "key": "quality_flags",

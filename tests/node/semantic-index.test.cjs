@@ -360,11 +360,13 @@ test('8 · root version gate, shared vaults, Git, legacy compatibility and cloud
     assert.equal(read(vault, ROOT), root);
     put(vault, ROOT, root.replace('0.4.0', VERSION + '+candidate'));
     assert.equal((await shared.catalog()).items.length, 1);
-    put(vault, ROOT, root.replace('0.4.0', '0.4.1-alpha'));
+    const [major, minor, patch] = VERSION.split('.').map(Number);
+    const futureMinimum = [major, minor, patch + 1].join('.') + '-alpha';
+    put(vault, ROOT, root.replace('0.4.0', futureMinimum));
     const denied = tree(vault);
     for (const action of [() => shared.status(), () => shared.refresh(true), () => shared.initialize(), () => shared.list({ indexKeys: ['alpha'] }),
         () => shared.catalog(), () => migrateFormat(vault, { dryRun: true, planDir: project })])
-        assert.equal((await rejects(action(), 'upgrade_required')).details.required, '0.4.1-alpha');
+        assert.equal((await rejects(action(), 'upgrade_required')).details.required, futureMinimum);
     assert.deepEqual(tree(vault), denied);
     put(vault, ROOT, root.replace(/^min_whyve_version:.*\n/m, ''));
     await rejects(w.refresh(true), 'index_version_invalid');
@@ -407,4 +409,70 @@ test('9 · retire, rename, supersede and discard regenerate the same memberships
     await write(w, { action: 'discard', id: unassigned, expectedDigest: (await w.read(unassigned)).contentDigest });
     assert.equal((await w.list({ indexKeys: ['beta'] })).coverage.unindexedCount, 0);
     assert.deepEqual((await w.refresh(true)).changed_paths, []);
+});
+
+test('10 · index-only updates keep body, scope, state, update time and recent order; ordinary updates still move it', async t => {
+    const { w, vault } = await setup(t);
+    t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-12-01T00:00:00Z') });
+    const tick = () => t.mock.timers.tick(60_000);
+    await nodes(w, make('alpha'), make('beta'));
+    // A supplement kind, a content kind and a record that already has an update time.
+    const fresh = await capture(w, 'observation', { title: 'Fresh' });
+    tick();
+    const snapshot = await capture(w, 'snapshot', { title: 'Snapshot' });
+    tick();
+    const edited = await capture(w, 'decision');
+    const update = async (id, change) => write(w, { action: 'update', id, expectedDigest: (await w.read(id)).contentDigest, patch: change });
+    tick();
+    await update(edited, { summary: 'Edited before indexing.' });
+    const order = async () => ids(await w.list({ order: 'recent' }));
+    const stable = async id => {
+        const { headers, sections, sources, scope, state, updatedAt, createdAt, authorizationSource } = await w.read(id);
+        const { index_keys, ...rest } = headers;
+        return { headers: rest, sections, sources, scope, state, updatedAt, createdAt, authorizationSource };
+    };
+    const records = [fresh, snapshot, edited];
+    const before = await Promise.all(records.map(stable)), recent = await order();
+    assert.equal(before[0].updatedAt, '');
+    for (const indexKeys of [['alpha'], ['alpha', 'beta'], []]) {
+        for (const [i, id] of records.entries()) {
+            tick();
+            await update(id, { indexKeys });
+            assert.deepEqual(await stable(id), before[i]);
+            assert.deepEqual((await w.read(id)).indexKeys, indexKeys);
+        }
+        assert.deepEqual(await order(), recent);
+        if (indexKeys.length) assert.deepEqual(new Set(ids(await w.list({ indexKeys, order: 'recent' }))), new Set(records));
+    }
+    // A migration that creates its node in the same write is still index-only.
+    tick();
+    await write(w, { action: 'update', id: fresh, expectedDigest: (await w.read(fresh)).contentDigest, patch: { indexKeys: ['gamma'] }, ...await graph(w, [make('gamma')]) });
+    assert.deepEqual(await stable(fresh), before[0]);
+    // Restating unchanged fields next to the assignment does not count as an edit either.
+    tick();
+    await update(edited, { indexKeys: ['beta'], summary: 'Edited before indexing.' });
+    assert.deepEqual(await stable(edited), before[2]);
+
+    // A hand-written file that is not in canonical form keeps its time too.
+    const file = path.join(vault, (await w.read(edited)).path);
+    fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace('## Rationale\n\n', '## Rationale\n\n\n'));
+    await w.refresh(true);
+    tick();
+    await update(edited, { indexKeys: ['alpha'] });
+    assert.deepEqual(await stable(edited), before[2]);
+
+    // Ordinary changes move the time and the order, with or without an assignment beside them.
+    const changes = [
+        [fresh, { title: 'Fresh, renamed' }],
+        [snapshot, { indexKeys: ['beta'], body: { current_context: '새 작업으로 옮겼다.' } }],
+        [edited, { indexKeys: ['beta'], summary: 'Edited with its assignment.' }],
+        [fresh, { indexKeys: ['beta'], sources: { add: [{ relation: 'evidence', ref: 'test:run' }] } }],
+        [fresh, { indexKeys: ['beta'], headers: { set: { 'howse.note': 'checked' } } }],
+    ];
+    for (const [id, change] of changes) {
+        tick();
+        await update(id, change);
+        assert.equal((await w.read(id)).updatedAt, new Date().toISOString().replace(/\.\d{3}Z$/, '+00:00'));
+        assert.equal((await order())[0], id);
+    }
 });

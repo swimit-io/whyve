@@ -419,7 +419,9 @@ export class Whyve implements WhyveHost {
                 selected.applied.push('headers');
             }
             const recent = (o.order ?? 'default') === 'recent', rank = (s: RecordState) => s === 'current' ? 0 : 1;
-            rows.sort(recent ? (a, b) => compareText(b.fields.updatedAt || b.fields.createdAt, a.fields.updatedAt || a.fields.createdAt) || compareText(a.fields.id, b.fields.id)
+            // Stored offsets can differ, so recency compares instants rather than timestamp text.
+            const instant = (row: Row) => Date.parse(row.fields.updatedAt || row.fields.createdAt) || 0;
+            rows.sort(recent ? (a, b) => instant(b) - instant(a) || compareText(a.fields.id, b.fields.id)
                 : (a, b) => compareText(a.fields.kind, b.fields.kind) || rank(a.fields.state) - rank(b.fields.state) || compareText(a.fields.createdAt, b.fields.createdAt) || compareText(a.fields.id, b.fields.id));
             const graph = selected.graph;
             const graphCoverage = graph && graphRequest && { indexKeys: graphRequest.keys, match: graphRequest.match, unindexedCount: graph.unindexedCount, unqueriedIndexKeys: graph.missing };
@@ -830,7 +832,10 @@ export class Whyve implements WhyveHost {
                         if (!record.sources.some(s => sameSource(s, entry))) record.sources.push(entry);
                 }
                 let content = renderRecord(record);
-                if (content !== loaded.content) { h.updated_at = now; content = renderRecord(record); }
+                // Index keys only help find a record. Assigning or clearing them alone keeps its update time.
+                const unindexed = ({ headers: { index_keys: _, ...headers }, ...rest }: StoredRecord) => renderRecord({ ...rest, headers });
+                const indexOnly = patch.indexKeys !== undefined && unindexed(record) === unindexed(loaded.record);
+                if (content !== loaded.content && !indexOnly) { h.updated_at = now; content = renderRecord(record); }
                 if (before.scope !== h.scope || before.key !== h.key || before.vocabulary !== slotView({ ...loaded, record }).vocabulary?.join()) slotChanged.add(loaded.id);
                 write(loaded.path, loaded.digest, content);
                 touched.add(kind);

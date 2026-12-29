@@ -129,7 +129,9 @@ record bodies before making a semantic judgment. Reuse an existing key for a
 synonym. Assign a new key only when no existing node fits.
 
 Set `record.indexKeys` for capture, `successor.indexKeys` for supersede or
-`patch.indexKeys` for update. To create a needed node in the same write, attach
+`patch.indexKeys` for update. When adding keys to existing records, make
+`indexKeys` the only patch field so their update time stays unchanged. To create
+a needed node in the same write, attach
 `indexOps`, `indexActor` (the host role ID or an explicit standalone caller ID),
 and the latest `catalogDigest` to the mutation:
 

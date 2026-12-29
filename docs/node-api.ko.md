@@ -1,6 +1,6 @@
 # TypeScript 코어와 CLI 사용
 
-Whyve 0.4.0은 `context-common/v3` 기록 규약을 다루는 TypeScript 코어를 제공합니다.
+Whyve 0.5.0은 `context-common/v3` 기록 규약을 다루는 TypeScript 코어를 제공합니다.
 `@whyve/context` 패키지 하나에 코어, 컴파일된 CLI, 타입 선언, agent 진입점이 들어 있습니다.
 Node.js **20.20.0 이상**이 필요하며 런타임 의존성, native addon, Python, Electron, Git,
 plugin 설치, 네트워크가 필요하지 않습니다. 기록 형식의 기준은
@@ -15,7 +15,7 @@ npm test
 npm pack --pack-destination /path/to/packages
 
 # 독립 소비자에서 실제 tarball 설치
-npm install /path/to/packages/whyve-context-0.4.0.tgz
+npm install /path/to/packages/whyve-context-0.5.0.tgz
 npx --no-install whyve init --vault /path/to/existing/vault --features decision,intent,document
 npx --no-install whyve list --vault /path/to/existing/vault --kind decision
 ```
@@ -141,7 +141,11 @@ code: `digest_conflict`(읽은 뒤 기록이 바뀜), `stale_reference`/`stale_i
 
 신규 기록의 `record`, 대체 기록의 `successor`, 수정의 `patch`에
 `indexKeys`를 넣습니다. 수정에서 생략하면 기존 배정이 유지되고 빈
-배열을 주면 모두 해제됩니다. 노드를 바꿀 때는 mutation에 `indexOps`,
+배열을 주면 모두 해제됩니다. 배정만 바꾸는 수정은 `updatedAt`을 유지하므로
+`updated` 범위와 `order: "recent"` 순서가 달라지지 않습니다. 기존 기록에 색인을
+붙일 때는 patch의 기록 변경을 `indexKeys`만으로 보냅니다(`indexOps` 같은 노드
+필드는 함께 보낼 수 있습니다). 기록의 다른 내용이 바뀌면 `updatedAt`이 갱신됩니다.
+노드를 바꿀 때는 mutation에 `indexOps`,
 `indexActor`, `catalogDigest`를 함께 제출합니다. 묶음은 기록의 승인
 규칙을 따릅니다. 단독 노드 관리는 `mutation.action: "index"`와
 `applyIndex()`에 넘기는 전용 `iprep_` 핸들을 사용합니다.

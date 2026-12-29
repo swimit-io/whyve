@@ -1,6 +1,6 @@
 # Node.js core and CLI
 
-Whyve 0.4.0 provides a reusable TypeScript core for the `context-common/v3`
+Whyve 0.5.0 provides a reusable TypeScript core for the `context-common/v3`
 record convention. One `@whyve/context` package contains the core, compiled CLI,
 type declarations and agent entrypoints. It needs Node.js **20.20.0 or newer** and
 has no runtime dependencies or native addons, and doesn't require Python,
@@ -16,7 +16,7 @@ npm test
 npm pack --pack-destination /path/to/packages
 
 # In an independent consumer. This installs the tarball, not a checkout symlink.
-npm install /path/to/packages/whyve-context-0.4.0.tgz
+npm install /path/to/packages/whyve-context-0.5.0.tgz
 npx --no-install whyve init --vault /path/to/existing/vault --features decision,intent,document
 npx --no-install whyve list --vault /path/to/existing/vault --kind decision
 ```
@@ -174,6 +174,10 @@ across queried kinds. The existing exact filters still cover those records.
 
 Add `indexKeys` to the capture record, supersede successor, or update patch.
 An omitted update field preserves the assignment and an empty array clears it.
+An update that changes only the assignment keeps `updatedAt`, so `updated` ranges
+and `order: "recent"` are unaffected. To backfill existing records, send
+`indexKeys` as the only record change in the patch (node fields such as
+`indexOps` may accompany it). Any other change to the record moves `updatedAt`.
 For node changes, attach `indexOps` (create/update), `indexActor` and
 `catalogDigest` to the mutation. Bundled changes follow the record approval.
 For node-only maintenance, use `mutation.action: "index"`; the dedicated

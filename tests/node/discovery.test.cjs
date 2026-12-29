@@ -190,3 +190,43 @@ test('compare covers every kind, pages bodies, keeps expansion non-occupying and
     assert.equal(done.status, 'applied');
     assert.equal((await w.validateReadReceipt(receipt)).valid, false, 'the slot area changed after the write');
 });
+
+test('recent order compares instants across UTC offsets, ties by id, and keeps paging and default order', async t => {
+    const { w, vault } = await h.fixture();
+    t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-12-01T00:00:00Z') });
+    // Stored offsets differ; written oldest-to-newest text order deliberately disagrees with real time.
+    const stamps = [
+        ['created', '2026-12-01T10:00:00+09:00'], // 01:00Z, older although its text sorts last
+        ['created', '2026-12-01T02:00:00+00:00'], // 02:00Z
+        ['created', '2026-12-01T11:00:00+09:00'], // 02:00Z, same instant as above
+        ['updated', '2026-11-30T22:00:00-05:00'], // 03:00Z
+    ];
+    const made = [];
+    for (const [i, [field, stamp]] of stamps.entries()) {
+        const id = await h.capture(w, 'observation', { title: `offset ${i}` });
+        const file = path.join(vault, (await w.list({ ids: [id] })).items[0].fields.path);
+        const text = fs.readFileSync(file, 'utf8');
+        const next = field === 'created'
+            ? text.replace(/^created_at: .*$/m, `created_at: "${stamp}"`)
+            : text.replace(/^created_at: .*$/m, `$&\nupdated_at: "${stamp}"`);
+        assert.notEqual(next, text);
+        fs.writeFileSync(file, next);
+        made.push(id);
+    }
+    await w.refresh(true);
+    const tied = [made[1], made[2]].sort();
+    const expected = [made[3], ...tied, made[0]];
+    const ids = page => page.items.map(r => r.fields.id);
+    assert.deepEqual(ids(await w.list({ order: 'recent' })), expected);
+    const paged = [];
+    let cursor;
+    do {
+        const page = await w.list({ order: 'recent', limit: 1, ...(cursor ? { cursor } : {}) });
+        paged.push(...ids(page));
+        cursor = page.nextCursor;
+    } while (cursor);
+    assert.deepEqual(paged, expected);
+    // The default order is unchanged: stored created_at text, then id.
+    const byText = [made[3], made[1], made[0], made[2]];
+    assert.deepEqual(ids(await w.list({})), byText);
+});
