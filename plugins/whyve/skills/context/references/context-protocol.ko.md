@@ -32,11 +32,17 @@ source와 함께 이력으로 이동합니다. 이력 기록은 `doNotFollow: tr
 
 ## 조회
 
+- `candidates`: 작업 단서나 초안 기록으로 합집합을 모읍니다(`--input` `{record, action, targetId}`,
+  `--scope`, `--key`, `--id`, `--index-key`, `--keyword`, `--text`, `--kind`, `--no-neighbors`,
+  `--limit`, `--cursor`). 메타데이터와 이유만 돌려줍니다. 필수 비교 대상이 먼저이고, 지정·참조,
+  key, scope, 주제, `global`, 하위 scope, 이웃, 문자 일치 순입니다. 기본 kind는 decision, intent,
+  document, term, assumption입니다. `coverage`는 다른 kind와 어느 단서에도 안 걸린 미배정 기록의
+  건수, 읽지 못한 영역을 알려 줍니다. `complete`는 준 단서의 범위만 뜻합니다.
 - `list`: index 메타데이터만 읽는 정확한 필터이며 순위를 매기지 않습니다. `--kind`,
   `--state current|history|all`, `--scope S --scope-match exact|ancestor|descendant|overlap`,
   `--key`, `--keyword`(반복, `--keyword-match all|any`), `--id`, `--text`(제목·요약의 부분 문자열),
   `--created-from/--created-to`, `--updated-from/--updated-to`, header 조건 `--header KEY=VALUE`,
-  `--header-contains`, `--header-regex`, `--order recent`, `--limit`(기본 50, 최대 100), `--cursor`.
+  `--header-contains`, `--header-regex`, `--index-state unreviewed|none|assigned`, `--order recent`, `--limit`(기본 50, 최대 100), `--cursor`.
   `coverage`는 조회한 kind와 조회하지 않은 kind, page 완결 여부를 알려줍니다. 빈 결과는 그 필터에
   맞는 행이 없다는 뜻일 뿐입니다.
 - `search-headers`: header block만 읽습니다(`--select howse.*`로 값 반환). 한 번에 최대 500개 파일입니다.
@@ -44,6 +50,16 @@ source와 함께 이력으로 이동합니다. 이력 기록은 `doNotFollow: tr
   quality flag, lifecycle, `contentDigest`를 돌려줍니다. 부분 page는 `complete: false`이므로
   판단 전에 `nextCursor`로 이어 읽습니다.
 - kind wrapper(`decision_cli.mjs list …`)는 `list`를 해당 kind로 좁힙니다.
+
+## 의미 인덱스
+
+주제는 이름·별칭·범위 요약과 선택적인 이웃 연결을 가지며, 기록은 키를 16개까지 담습니다.
+`index_keys` header가 없으면 미검토, `[]`는 맞는 주제 없음입니다. 병합한 주제는 옛 키로도
+찾을 수 있습니다. 첫 주제는 vault의 최소 Whyve 버전을 0.4.0으로, 첫 병합은 0.6.0으로 올립니다. 저장소 보관소에서는
+사용자가 동의하지 않으면(`confirmMinimumVersion`) 두 경우 모두 정책 승인이 `needs_approval`로
+대기합니다.
+`index-plan inventory|read|apply|verify|rollback`은 검토한 계획으로 기존 기록에 주제를
+배정합니다(index 스킬 참고).
 
 ## 쓰기
 

@@ -1,5 +1,16 @@
 # Migration guide
 
+## Whyve 0.5.0 → 0.6.0
+
+No record or protocol migration is needed. Behavior changes: `patch.indexKeys: []`
+now stores "no topic fits" (use `null` for unreviewed), and a supersede without
+`indexKeys` keeps the predecessor's topics. Assigning topics to existing records
+is optional: use the `index` skill or `whyve index-plan`. Before the first topic
+merge, upgrade every client of a shared vault (it requires 0.6.0). In a repository
+vault, the first topic and the first merge now need the user's agreement:
+automation that writes them with policy authorization receives `needs_approval`
+unless it passes `confirmMinimumVersion`.
+
 ## Whyve 2.4 → 0.3.0
 
 Whyve 0.3.0 is a breaking release. The product version restarts at 0.3.0; the

@@ -27,6 +27,7 @@ export type BodyValue = string | string[];
 export type KindBody = Record<string, BodyValue>;
 
 export interface RecordInput {
+    /** Omit: unreviewed (supersede inherits the predecessor's topics). `[]`: reviewed, no topic fits. */
     indexKeys?: string[];
     kind: Kind;
     title: string;
@@ -41,7 +42,8 @@ export interface RecordInput {
     headers?: Record<string, HeaderValue>;
 }
 export interface RecordPatch {
-    indexKeys?: string[];
+    /** Omit to keep, `[]` for "reviewed, no topic fits", `null` to return the record to unreviewed. */
+    indexKeys?: string[] | null;
     title?: string;
     summary?: string;
     keywords?: string[];
@@ -60,7 +62,16 @@ export interface IndexChanges {
 }
 export type IndexOp =
     | { action: 'index_create'; indexKey: string; name: string; aliases?: string[]; summary: string; scopeBody: string }
-    | { action: 'index_update'; indexKey: string; patch: { name?: string; summary?: string; scopeBody?: string; aliases?: { add?: string[]; remove?: string[] } } };
+    | { action: 'index_update'; indexKey: string; patch: { name?: string; summary?: string; scopeBody?: string; aliases?: { add?: string[]; remove?: string[] } } }
+    /** One undirected edge between two Current topics; linking again replaces the note. */
+    | { action: 'index_link'; keys: [string, string]; note: string }
+    | { action: 'index_unlink'; keys: [string, string] }
+    /** `from` retires into `into`; record headers keep their keys and resolve to `into`. */
+    | { action: 'index_merge'; from: string; into: string }
+    /** Revives a merged topic while its merge destination is still Current (undo later merges first). */
+    | { action: 'index_unmerge'; indexKey: string };
+/** Topic assignment of one record as stored. `not_active`: the vault has no semantic index yet. */
+export interface IndexState { status: 'assigned' | 'none' | 'unreviewed' | 'not_active'; keys: string[]; inherited: boolean }
 export type IndexMutation = { action: 'index'; indexOps: IndexOp[]; indexActor: string; catalogDigest: Digest };
 export interface IndexCatalogItem { index_key: string; name: string; aliases: string[]; summary: string; neighbors: { key: string; note: string }[] }
 export interface IndexCatalog { items: IndexCatalogItem[]; catalogDigest: Digest }
@@ -98,6 +109,8 @@ export interface ListFilters {
 export interface ListOptions extends ListFilters, PageOptions {
     indexKeys?: string[];
     match?: "all" | "any";
+    /** Topic state: never reviewed, reviewed with no fitting topic (`[]`), or assigned. */
+    indexState?: 'unreviewed' | 'none' | 'assigned';
     order?: 'default' | 'recent';
     /** Tolerant listing skips an invalid area index and reports partial coverage. */
     strictIndex?: boolean;
@@ -125,7 +138,7 @@ export interface Coverage {
     unqueriedIndexKeys?: string[];
     requestedFilters: string[];
     queriedKinds: Kind[];
-    unqueried: { kind: string; reason: 'not_requested' | 'feature_disabled' | 'area_unavailable' | 'index_invalid' }[];
+    unqueried: { kind: string; reason: 'not_requested' | 'feature_disabled' | 'area_unavailable' | 'index_invalid' | 'index_mismatch' | 'unindexed_invalid'; recovery?: string }[];
     total: number | null;
     returned: number;
     preceding: number;
@@ -142,7 +155,7 @@ export interface RowPage {
     indexDigest: Digest;
     selectionDigest: Digest;
     nextCursor: Cursor | null;
-    warnings: { code: string; kind?: string; id?: string; indexKey?: string }[];
+    warnings: { code: string; kind?: string; id?: string; indexKey?: string; recovery?: string }[];
 }
 export interface HeaderSearchOptions extends ListFilters, PageOptions {
     headers: { conditions: HeaderCondition[]; match?: 'all' | 'any' };
@@ -239,6 +252,8 @@ export interface ComparisonPage {
     items: ComparisonItem[];
     receipt: ComparisonReceipt;
     coverage: { mandatoryTotal: number; mandatoryDelivered: number; expansionTotal: number; expansionDelivered: number; remaining: number; complete: boolean };
+    /** Present when an area index disagreed with its record files. The comparison set then comes from the files. */
+    warnings?: { code: 'index_mismatch'; kind: Kind; recovery: string }[];
     nextCursor: Cursor | null;
 }
 export type Judgment = 'same' | 'separate' | 'support' | 'conflict' | 'replace' | 'unclear';
@@ -254,6 +269,73 @@ export interface SlotPage {
     total: number;
     nextCursor: Cursor | null;
 }
+export interface CandidatesRequest extends PageOptions {
+    /** Before saving: the draft itself. Its scope, key, keywords, topics and references become clues. */
+    record?: RecordInput;
+    action?: 'capture' | 'supersede' | 'update';
+    targetId?: string;
+    /** Before work, or in addition to the draft. */
+    scope?: string;
+    key?: string;
+    ids?: string[];
+    /** A record under any of these topics is included. */
+    indexKeys?: string[];
+    /** One step of topic neighbors. Default true. */
+    neighbors?: boolean;
+    /** Exact keyword values; any match is included. */
+    keywords?: string[];
+    /** Exact substrings of title or summary; any match is included. */
+    textContains?: string[];
+    /** Default: decision, intent, document, term, assumption. Mandatory records are listed regardless. */
+    kinds?: Kind[];
+}
+export type CandidateReasonCode = CompareReason | 'scope_ancestor' | 'scope_descendant' | 'global_scope' | 'index_key' | 'index_neighbor' | 'keyword' | 'text';
+export interface CandidateReason {
+    code: CandidateReasonCode;
+    /** The topic key, keyword or text that matched. */
+    via?: string;
+}
+export interface CandidateItem {
+    id: string;
+    kind: Kind;
+    title: string;
+    summary: string;
+    scope: string;
+    key: string;
+    /** Last update time, or the creation time of a never-updated record. */
+    updatedAt: string;
+    mandatory: boolean;
+    reasons: CandidateReason[];
+    /** Present only for a History record that was named or referenced. */
+    state?: 'history';
+}
+export interface CandidateCoverage {
+    total: number;
+    returned: number;
+    remaining: number;
+    mandatoryTotal: number;
+    byReason: Partial<Record<CandidateReasonCode, number>>;
+    /** Matches in kinds that were not requested. */
+    otherKinds: Partial<Record<Kind, number>>;
+    /** Current records without a topic that no clue matched. */
+    unindexedOutside: Partial<Record<Kind, number>>;
+    /**
+     * `index_invalid` (not readable), `index_mismatch` (an index and the record files disagree; what the files show is
+     * included), `unindexed_invalid`, `area_unavailable` or `feature_disabled`. `recovery` names the repair command.
+     */
+    unqueried: { kind: string; reason: string; recovery?: string }[];
+    unresolvedIndexKeys: string[];
+    /** Named IDs and references that no record of this vault answers to. */
+    unresolvedIds: string[];
+    /** Every candidate of the requested clues has been delivered. It does not mean every related record was found. */
+    complete: boolean;
+}
+export interface CandidatePage {
+    schema: 'whyve-candidates/v1';
+    items: CandidateItem[];
+    coverage: CandidateCoverage;
+    nextCursor: Cursor | null;
+}
 export interface PreviewFile { path: string; beforeDigest: Digest | null; afterDigest: Digest | null; content: string | null }
 export interface Prepared {
     status: 'prepared';
@@ -262,6 +344,7 @@ export interface Prepared {
     recordId: string;
     preview: { files: PreviewFile[] };
     qualityFlags: QualityFlag[];
+    index: IndexState;
 }
 export interface NeedsApproval {
     status: 'needs_approval';
@@ -270,6 +353,7 @@ export interface NeedsApproval {
     recordId: string;
     preview: { files: PreviewFile[] };
     qualityFlags: QualityFlag[];
+    index: IndexState;
     reason: string;
 }
 export interface NeedsReview {
@@ -289,8 +373,14 @@ export interface NeedsArchive {
     sha256: Digest;
 }
 export type PrepareResult = Prepared | NeedsApproval | NeedsReview | NeedsArchive;
+/**
+ * A repository vault (inside a Git work tree) raises its minimum Whyve version with its first topic and its first
+ * merge. A policy authorization waits as needs_approval unless the caller states, with `confirmMinimumVersion`, that
+ * the user has agreed to the raise. A user authorization of the preview, which shows the raise, is that agreement.
+ */
+export interface MinimumVersionConfirmation { confirmMinimumVersion?: boolean }
 export type PrepareRequest =
-    | { mutation: Mutation; authorization: Authorization; comparison?: ComparisonReceipt; semanticReview?: SemanticReview }
+    | MinimumVersionConfirmation & { mutation: Mutation; authorization: Authorization; comparison?: ComparisonReceipt; semanticReview?: SemanticReview }
     | { preparedHandle: string; authorization: Authorization };
 export interface IndexPreview {
     status: 'prepared' | 'needs_approval';
@@ -300,7 +390,7 @@ export interface IndexPreview {
     preview: { files: PreviewFile[] };
     reason?: string;
 }
-export interface IndexPrepareRequest { mutation: IndexMutation; authorization: Authorization }
+export interface IndexPrepareRequest extends MinimumVersionConfirmation { mutation: IndexMutation; authorization: Authorization }
 export interface IndexWriteReceipt {
     status: 'applied' | 'already_applied';
     handle: string;
@@ -315,6 +405,7 @@ export interface WriteReceipt {
     recordId: string;
     changedPaths: string[];
     qualityFlags: QualityFlag[];
+    index: IndexState;
     indexDigest: Digest;
     authorization: Authorization & { mode: 'explicit' | 'auto' | 'adaptive' };
 }
@@ -326,6 +417,7 @@ export interface Capabilities {
     limits: Record<string, number>;
     regex: { syntax: 're2-subset'; flags: ['i']; maxBytes: number; unsupported: string[] };
     methods: string[];
+    indexOps: IndexOp['action'][];
 }
 export interface Status {
     format: VaultFormat;
@@ -347,6 +439,7 @@ export interface WhyveHost {
     checkSlot(record: RecordInput, options?: PageOptions & { existingId?: string; supersedeId?: string }): Promise<SlotPage>;
     validateReadReceipt(receipt: ComparisonReceipt): Promise<{ valid: boolean; stale: string[] }>;
     compare(request: CompareRequest): Promise<ComparisonPage>;
+    candidates(request: CandidatesRequest): Promise<CandidatePage>;
     catalog(): Promise<IndexCatalog>;
     applyIndex(handle: string): Promise<IndexWriteReceipt>;
     prepare(request: IndexPrepareRequest): Promise<IndexPreview>;

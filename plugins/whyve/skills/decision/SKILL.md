@@ -14,14 +14,14 @@ Record fields: `scope` and `key` are required; one Current DEC per scope+key, an
 ## Recall and judge
 
 1. Act only on a choice signal: the user states, questions or changes a choice. Executing a compatible request needs no lookup. Reuse bodies already read in this response while nothing was written.
-2. Find rows by metadata, then read the bodies you need:
+2. Gather related records by metadata, then read the bodies you need:
 
    ```bash
-   node /loaded/whyve/skills/decision/scripts/decision_cli.mjs list --scope pkg/storage --scope-match overlap
+   node /loaded/whyve/skills/decision/scripts/decision_cli.mjs candidates --scope pkg/storage --keyword offline
    node /loaded/whyve/skills/decision/scripts/decision_cli.mjs read '<id>'
    ```
 
-   `list` filters exactly (`--key`, `--keyword`, `--text` substring of title or summary) and does not rank; check `coverage.complete` and `nextCursor`. An empty page is not proof of absence and does not justify a vault-wide rerun. If the scope is unknown, ask. For the same choice reuse the returned `scope` and `key`; never mint an alias key.
+   `candidates` unions the clues: this scope, its ancestors and descendants, `global`, `--key`, `--index-key` topics with neighbors, `--keyword` and `--text`; it also lists related intents and other kinds. Check `coverage.complete`, `nextCursor` and what stayed uncovered (`unindexedOutside`, `unqueried`). An empty page is not proof of absence and does not justify a vault-wide rerun. If the scope is unknown, ask. For the same choice reuse the returned `scope` and `key`; never mint an alias key. `list` narrows instead when you need one exact slot.
 3. Compare the actual `Decision`, `Rationale`, `Rejected alternatives` and non-empty `Revisit conditions`. Proceed silently when compatible.
 4. On a conflict or changed reason, before the main answer quote those sections and quote the revisit condition and label it with exactly one of `satisfied`, `no evidence`, or `ambiguous`. `satisfied` needs present facts that establish the stored condition; the requested action itself is not evidence. Hold the affected action (no code, file or command change that advances it) and ask one binary question: keep (the action is not performed) or supersede (proceed only after that explicit choice). A satisfied condition permits reassessment, not implementation. The explicit choice settles the payload and authorizes recording without a second storage question.
 5. Finish the primary request, then propose mature choices once per milestone; do not re-propose dismissed or deferred ones without new evidence.
@@ -113,7 +113,7 @@ EOF
 node /loaded/whyve/skills/decision/scripts/decision_cli.mjs prepare --input /tmp/whyve-dec-supersede.json --approved --apply
 ```
 
-Without `comparison` and `semanticReview` the result is `needs_review` and nothing is written. The predecessor moves to `retired/` as history; the successor lists `supersedes`.
+Without `comparison` and `semanticReview` the result is `needs_review` and nothing is written. The predecessor moves to `retired/` as history; the successor lists `supersedes` and, unless it names `indexKeys`, keeps the predecessor's topics.
 
 ## Withdraw
 

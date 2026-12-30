@@ -77,8 +77,8 @@ function captured(t, language) {
     run(vault, { files: [], commands: [[path.join(skills, 'init/scripts/decision_init.mjs')]] });
     const [capture] = run(vault, block('decision', language, 'whyve-dec-capture.json'));
     assert.equal(capture.result.receipt.status, 'applied', JSON.stringify(capture));
-    const [listed, read] = run(vault, block('decision', language, 'decision_cli.mjs list'), { '<id>': capture.result.receipt.recordId });
-    assert.deepEqual(listed.result.items.map(i => i.fields.id), [capture.result.receipt.recordId]);
+    const [gathered, read] = run(vault, block('decision', language, 'decision_cli.mjs candidates'), { '<id>': capture.result.receipt.recordId });
+    assert.deepEqual(gathered.result.items.map(i => i.id), [capture.result.receipt.recordId]);
     assert.equal(read.result.state, 'current');
     const id = capture.result.receipt.recordId;
     const [compared] = run(vault, block('decision', language, 'whyve-dec-compare.json'), { '<current-id>': id });
@@ -134,6 +134,29 @@ test('observation guidance states the schema limits; evidence is optional with a
         assert.equal(withoutEvidence.result.receipt.status, 'applied');
         assert.ok(withoutEvidence.result.receipt.qualityFlags.some(f => f.code === evidence.flag));
     }
+});
+for (const language of ['', '.ko']) test(`shipped ${language || 'EN'} index examples migrate, verify, roll back and link`, async t => {
+    const vault = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'whyve-index-guidance-')));
+    t.after(() => fs.rmSync(vault, { recursive: true, force: true }));
+    run(vault, { files: [], commands: [[path.join(skills, 'init/scripts/whyve_init.mjs'), '--approval-mode', 'auto']] });
+    const [captured] = run(vault, block('decision', language, 'whyve-dec-capture.json'));
+    const id = captured.result.receipt.recordId;
+    const [inventory] = run(vault, block('index', language, 'index-plan inventory'));
+    assert.deepEqual(inventory.result.records.map(r => r.id), [id]);
+    const plan = block('index', language, 'whyve-index-plan.json <<');
+    const withPlan = marker => ({ files: plan.files, commands: block('index', language, marker).commands });
+    const [applied] = run(vault, withPlan('index-plan apply'), { '<id>': id });
+    assert.equal(applied.result.applied, 1, JSON.stringify(applied));
+    const [verified] = run(vault, withPlan('index-plan verify'), { '<id>': id });
+    assert.equal(verified.result.ok, true, JSON.stringify(verified));
+    const [undone] = run(vault, block('index', language, 'index-plan rollback'));
+    assert.equal(undone.result.restored, 1);
+    const second = { files: plan.files.map(f => ({ ...f, content: f.content.replace('"nodes": [', '"nodes": [ { "indexKey": "sync", "name": "Sync", "summary": "Keeping copies equal.", "scopeBody": "Synchronisation." },') })), commands: block('index', language, 'index-plan apply').commands };
+    assert.equal(run(vault, second, { '<id>': id })[0].result.ok, true);
+    const catalogDigest = cli(vault, ['catalog']).result.catalogDigest;
+    const [, linked] = run(vault, block('index', language, 'whyve-index-link.json'), { '<catalogDigest>': catalogDigest });
+    assert.equal(linked.result.receipt.status, 'applied', JSON.stringify(linked));
+    assert.equal(cli(vault, ['doctor']).result.ok, true);
 });
 test('shipped files use the v3 surfaces only', () => {
     const files = [];

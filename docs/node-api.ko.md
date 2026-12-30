@@ -80,6 +80,22 @@ mutation은 `capture`, `update`, `supersede`, `retire`, `discard`, `rename`입�
 근거, 대안 등)은 `qualityFlags`로 돌려줄 뿐 쓰기를 거부하지 않습니다. 본문이 256 KiB를 넘으면
 `needs_archive`와 ARCHIVE chunk 제안이 나옵니다.
 
+## 색인 불일치
+
+`list`, `candidates`, `compare`는 영역 목록을 기록 파일명과 대조하고, `indexState`를 준 `list`와
+주제를 준 `candidates`는 주제 목록도 확인합니다. 목록과 파일이 어긋나면 파일에서 확인한 내용을
+포함하고 응답에 알립니다.
+
+- `list`와 `candidates`는 `coverage.unqueried`에 `{kind, reason: "index_mismatch", recovery:
+  "refresh --fix"}`를 담고 `coverage.complete`가 false입니다. `list`는 `warnings`에도 넣고
+  `total`과 `remaining`을 null로 돌려줍니다.
+- `compare`는 비교 집합을 파일에서 구하고 `warnings: [{code: "index_mismatch", kind,
+  recovery}]`를 붙입니다.
+
+`refresh({fix: true})`(`whyve refresh --fix`)로 색인을 다시 만듭니다. `indexState` 없이
+`indexKeys`만 준 `list`는 주제 목록을 그대로 읽습니다. 파일명과 ID는 맞고 범위·키·제목만 틀린
+줄은 `refresh`로만 확인됩니다.
+
 ## 프로젝트 설정
 
 프로젝트 설정의 기준은 `.whyve/config.json`이며, 생성되는 `AGENTS.md`/`CLAUDE.md` 지침과
@@ -137,11 +153,15 @@ code: `digest_conflict`(읽은 뒤 기록이 바뀜), `stale_reference`/`stale_i
 `list()`에 `indexKeys`와 `match: "all"`(기본값, 교집합) 또는
 `"any"`(합집합)를 지정합니다. `coverage.unindexedCount`는 조회
 종류 전체의 미배정 Current 기록 수입니다. 기존 정확 필터로 그 기록도
-조회할 수 있습니다. `read(id).indexKeys`는 항상 배열입니다.
+조회할 수 있습니다. `read(id).indexKeys`는 항상 배열이며,
+`read(id).headers.index_keys`는 "미검토"(header 없음)와 "맞는 주제 없음"(`[]`)을 구분합니다.
+`list({indexState: 'unreviewed' | 'none' | 'assigned'})`로 그 상태를 거릅니다.
 
 신규 기록의 `record`, 대체 기록의 `successor`, 수정의 `patch`에
-`indexKeys`를 넣습니다. 수정에서 생략하면 기존 배정이 유지되고 빈
-배열을 주면 모두 해제됩니다. 배정만 바꾸는 수정은 `updatedAt`을 유지하므로
+`indexKeys`를 넣습니다. `[]`는 맞는 주제가 없다는 기록입니다. 생략하면 신규는 미검토,
+수정은 기존 배정 유지, 교체는 이전 기록의 주제 상속이며 `patch.indexKeys: null`은
+미검토로 되돌립니다. prepare 결과와 쓰기 receipt는 `index: {status, keys, inherited}`
+(`assigned`, `none`, `unreviewed`, `not_active`)를 돌려줍니다. 배정만 바꾸는 수정은 `updatedAt`을 유지하므로
 `updated` 범위와 `order: "recent"` 순서가 달라지지 않습니다. 기존 기록에 색인을
 붙일 때는 patch의 기록 변경을 `indexKeys`만으로 보냅니다(`indexOps` 같은 노드
 필드는 함께 보낼 수 있습니다). 기록의 다른 내용이 바뀌면 `updatedAt`이 갱신됩니다.
@@ -156,3 +176,53 @@ code: `digest_conflict`(읽은 뒤 기록이 바뀜), `stale_reference`/`stale_i
 `stale_input`이 오면 최신 카탈로그로 다시 매칭해 준비합니다.
 `refresh --fix`는 정본에서 파생 파일을 다시 만듭니다.
 의미 인덱스 쓰기는 로컬 v3 볼트에서 지원합니다.
+
+### 주제 연결과 병합
+
+`capabilities().indexOps`가 지원 연산을 알려 줍니다: `index_create`,
+`index_update`(이름, 요약, 범위, 별칭 추가·삭제), `index_link`·`index_unlink`(설명이 있는
+양방향 이웃 하나), `index_merge`·`index_unmerge`. 병합은 `from`을 `into`로 은퇴시키고
+이름을 별칭으로 옮깁니다. 기록 header의 키는 고치지 않으며 옛 키는 현행 주제로 해석됩니다.
+첫 병합은 vault의 최소 Whyve 버전을 0.6.0으로 올립니다. 저장소 보관소에서 첫 주제를
+만들거나 처음 병합하는 `prepare`는 정책 승인이면 `needs_approval`을 돌려줍니다. 사용자가
+상향에 동의했으면 `confirmMinimumVersion: true`(CLI `--confirm-minimum-version`)를 전달합니다. `index_unmerge`는 병합 대상이 아직
+현행일 때 주제를 되살립니다.
+
+## 관련 후보
+
+`candidates(request)`는 `record`(`action`, `targetId`), `scope`, `key`, `ids`, `indexKeys`,
+`neighbors`(기본 true), `keywords`, `textContains`의 합집합을 메타데이터로 돌려줍니다.
+`kinds`로 종류를 제한합니다(기본 decision, intent, document, term, assumption). 항목마다
+일치 `reasons`와 필수 비교 여부가 있고 필수 대상이 먼저입니다. 순위로 빼지 않으므로
+`nextCursor`를 따라갑니다. `coverage`는 `byReason`, `otherKinds`, `unindexedOutside`(어느
+단서에도 안 걸린 주제 없는 현행 기록), `unqueried`, `unresolvedIndexKeys`, `unresolvedIds`를
+알려 줍니다. `unresolvedIds`는 지정했거나(`ids`, 대상, 타입 참조) 필수인데 이 보관소에서
+찾지 못한 기록 ID이며, 있으면 `complete`가 false입니다. 읽지 않은 kind, 손상 영역,
+오래된 색인의 기록은 `read(id)`와 같은 방식으로 찾아봅니다.
+`coverage.complete`는 준 단서의 범위만 뜻합니다. 판단은 본문으로 합니다: 초안은
+`compare({record, expand: {ids}})`, 그 외는 `read(id)`.
+
+## 색인 계획(index-plan)
+
+`indexPlanInventory`, `indexPlanRead`, `indexPlanApply`, `indexPlanVerify`,
+`indexPlanRollback`(CLI `whyve index-plan …`)은 호출자가 쓴 계획으로 기존 기록에 주제를
+붙입니다.
+
+```json
+{"schema":"whyve-index-plan/v1","actor":"agent/indexer",
+ "nodes":[{"indexKey":"storage","name":"Storage","summary":"Where records are stored.","scopeBody":"Storage backends."}],
+ "assignments":[{"id":"ctx_…","indexKeys":["storage"]}],
+ "links":[]}
+```
+
+`howse-index-plan/v1` 계획도 읽습니다. 적용은 주제가 없는 기록에만, `prepare`/`apply`로 한
+건씩 쓰며 preview가 `index_keys` 외의 것을 바꾸면 멈춥니다. 쓰기 전에 기록의 digest와 이전
+키를 적용 로그에 남기므로 중단 후 다시 실행하고 검증하고 되돌릴 수 있습니다(이 작업이 써
+놓은 바이트 그대로인 기록만 되돌립니다). `limit`을 준 실행은 `pending`이 남지 않는 실행
+전까지 그 기록에 필요한 주제와 연결만 만듭니다(`deferred`). 적용과 복원의 `remaining`은 쓰기
+전에 센 값에 쓴 내용을 반영하며(`basis: "before_writes"`), 셀 수 없으면 `unconfirmed`를
+담습니다. 실행 전 파일이 표준 형식이 아니었던 기록은 복원 뒤 `bytesDiffer`에 남깁니다. 주제가
+없는 보관소에서 제한한 실행의 대상이 `[]`뿐이면 계획의 주제 하나만 만듭니다. `verify`는 이력이
+된 계획 대상을 일치로 세지 않고 `plan.notCurrent`에 담으며, 무결성 점검이 실패하면
+`remaining`을 `unconfirmed`로 둡니다. `explicit` 모드는 `approved`와 `references`가,
+저장소 보관소의 첫 주제는 `confirmMinimumVersion`이 필요합니다.

@@ -111,17 +111,31 @@ function graphRows(text: string, name: string): string[] {
     return lines.slice(first + 1, last);
 }
 
+/** The Current key that a merged key now means. Callers pass nodes that validateNodes accepted. */
+export function finalKey(nodes: ReadonlyMap<string, Node>, key: string): string {
+    let current = key;
+    for (let node = nodes.get(current); node?.merged_into; node = nodes.get(current)) current = node.merged_into;
+    return current;
+}
+
 function renderCatalog(nodes: Map<string, Node>): Buffer {
     const items = new Map<string, IndexCatalogItem>();
     for (const [key, node] of nodes) {
         if (node.state === 'current') items.set(key, { index_key: key, name: node.name, aliases: [...node.aliases].sort(byAlias), summary: node.summary, neighbors: [] });
     }
-    for (const [key, node] of nodes) {
-        for (const edge of node.neighbors) {
-            if (!items.has(key) || !items.has(edge.key)) continue;
-            items.get(key)!.neighbors.push(edge);
-            items.get(edge.key)!.neighbors.push({ key, note: edge.note });
+    // Edges of merged topics move to their destination; an edge between the two current keys wins.
+    const edges = new Map<string, { a: string; b: string; note: string; direct: boolean }>();
+    for (const key of [...nodes.keys()].sort()) {
+        for (const edge of nodes.get(key)!.neighbors) {
+            const [a, b] = [finalKey(nodes, key), finalKey(nodes, edge.key)].sort();
+            if (a === b) continue;
+            const id = a + ' ' + b, direct = finalKey(nodes, key) === key && finalKey(nodes, edge.key) === edge.key;
+            if (!edges.has(id) || (direct && !edges.get(id)!.direct)) edges.set(id, { a, b, note: edge.note, direct });
         }
+    }
+    for (const { a, b, note } of edges.values()) {
+        items.get(a)!.neighbors.push({ key: b, note });
+        items.get(b)!.neighbors.push({ key: a, note });
     }
     const lines = [...items.keys()].sort().map(key => {
         const item = items.get(key)!;
@@ -162,51 +176,115 @@ export function readNodes(view: VaultView): Map<string, Node> {
     return nodes;
 }
 
+const OP_FIELDS: Record<IndexOp['action'], string[]> = {
+    index_create: ['action', 'indexKey', 'name', 'aliases', 'summary', 'scopeBody'],
+    index_update: ['action', 'indexKey', 'patch'],
+    index_link: ['action', 'keys', 'note'],
+    index_unlink: ['action', 'keys'],
+    index_merge: ['action', 'from', 'into'],
+    index_unmerge: ['action', 'indexKey'],
+};
+export const INDEX_OPS = Object.keys(OP_FIELDS) as IndexOp['action'][];
+const labelsOf = (node: Node) => [node.index_key, node.name, ...node.aliases];
+
+/** Applies every operation in memory and renders each changed node once. */
 export function planNodes(view: VaultView, ops: IndexOp[], actor: string, now: string, recordId?: string) {
     check(Array.isArray(ops), 'usage_invalid', 'indexOps must be an array.');
     indexLine(actor, 'indexActor');
-    const nodes = readNodes(view), changes: PreviewFile[] = [], keys = new Set<string>();
-    const preconditions: { path: string; sha256: string | null }[] = [];
-    for (const op of ops) {
-        nodeOptions(op, op?.action === 'index_create' ? ['action', 'indexKey', 'name', 'aliases', 'summary', 'scopeBody'] : ['action', 'indexKey', 'patch']);
-        const key = indexKey(op.indexKey), path = nodePath(key), prior = nodes.get(key);
-        check(!keys.has(key), 'usage_invalid', 'Combine node changes into one operation per key.', { key });
-        keys.add(key);
-        const beforeDigest = prior ? sha256(bytes(view.root, path)!) : null;
-        preconditions.push({ path, sha256: beforeDigest });
-        let next: Node;
-        if (op.action === 'index_create') {
-            check(!prior, 'index_key_conflict', 'Index key already exists.', { key }, EXIT.conflict);
-            next = { index_key: key, name: indexLine(op.name, 'name'), aliases: op.aliases === undefined ? [] : aliases(op.aliases).sort(byAlias),
-                summary: indexLine(op.summary, 'summary', 120), neighbors: [], state: 'current', created_at: now, updated_at: now, scopeBody: scope(op.scopeBody), sources: [] };
-        }
-        else {
-            check(op.action === 'index_update', 'usage_invalid', 'Unsupported index operation.');
-            check(prior?.state === 'current', 'index_key_unknown', 'Current index key was not found.', { key }, EXIT.notFound);
-            nodeOptions(op.patch, ['name', 'summary', 'scopeBody', 'aliases']);
-            const patch = op.patch;
-            next = { ...prior };
-            if (patch.name !== undefined) next.name = indexLine(patch.name, 'name');
-            if (patch.summary !== undefined) next.summary = indexLine(patch.summary, 'summary', 120);
-            if (patch.scopeBody !== undefined) next.scopeBody = scope(patch.scopeBody);
-            if (patch.aliases !== undefined) {
-                nodeOptions(patch.aliases, ['add', 'remove']);
-                const remove = new Set((patch.aliases.remove === undefined ? [] : aliases(patch.aliases.remove)).map(fold));
-                const add = patch.aliases.add === undefined ? [] : aliases(patch.aliases.add);
-                next.aliases = [...prior.aliases.filter(alias => !remove.has(fold(alias))), ...add].sort(byAlias);
-            }
-            if (canonicalDigest(next) === canonicalDigest(prior)) continue;
-            next.updated_at = now;
-        }
-        const source = { relation: op.action, ref: actor, note: recordId ? `${now} ${recordId}` : now };
+    const nodes = readNodes(view), before = new Set(nodes.keys()), changes: PreviewFile[] = [];
+    const keys = new Set<string>(), read = new Set<string>(), dirty = new Set<string>();
+    const touch = (value: unknown) => { const key = indexKey(value); keys.add(key); read.add(key); return key; };
+    const current = (value: unknown) => {
+        const key = touch(value), node = nodes.get(key);
+        check(node?.state === 'current', 'index_key_unknown', 'Current index key was not found.', { key }, EXIT.notFound);
+        return node;
+    };
+    const pair = (value: unknown) => {
+        check(Array.isArray(value) && value.length === 2, 'usage_invalid', 'keys must name two index keys.');
+        const [a, b] = [current(value[0]).index_key, current(value[1]).index_key].sort();
+        check(a !== b, 'usage_invalid', 'A topic cannot neighbor itself.', { key: a });
+        return [a, b];
+    };
+    const save = (node: Node, action: IndexOp['action']) => {
+        const source = { relation: action, ref: actor, note: recordId ? `${now} ${recordId}` : now };
         validateSource(source);
-        next.sources = [...next.sources, source];
-        const content = renderNode(next);
-        parseNode(content, path);
-        nodes.set(key, next);
-        changes.push({ path, beforeDigest, afterDigest: sha256(fileBytes(content)), content });
+        nodes.set(node.index_key, { ...node, updated_at: now, sources: [...node.sources, source] });
+        read.add(node.index_key);
+        dirty.add(node.index_key);
+    };
+    for (const op of ops) {
+        check(object(op) && Object.hasOwn(OP_FIELDS, op.action), 'usage_invalid', 'Unsupported index operation.');
+        nodeOptions(op, OP_FIELDS[op.action]);
+        switch (op.action) {
+            case 'index_create': {
+                const key = touch(op.indexKey);
+                check(!nodes.has(key), 'index_key_conflict', 'Index key already exists.', { key }, EXIT.conflict);
+                save({ index_key: key, name: indexLine(op.name, 'name'), aliases: op.aliases === undefined ? [] : aliases(op.aliases).sort(byAlias),
+                    summary: indexLine(op.summary, 'summary', 120), neighbors: [], state: 'current', created_at: now, updated_at: now, scopeBody: scope(op.scopeBody), sources: [] }, op.action);
+                break;
+            }
+            case 'index_update': {
+                const prior = current(op.indexKey);
+                nodeOptions(op.patch, ['name', 'summary', 'scopeBody', 'aliases']);
+                const patch = op.patch, next: Node = { ...prior };
+                if (patch.name !== undefined) next.name = indexLine(patch.name, 'name');
+                if (patch.summary !== undefined) next.summary = indexLine(patch.summary, 'summary', 120);
+                if (patch.scopeBody !== undefined) next.scopeBody = scope(patch.scopeBody);
+                if (patch.aliases !== undefined) {
+                    nodeOptions(patch.aliases, ['add', 'remove']);
+                    const remove = new Set((patch.aliases.remove === undefined ? [] : aliases(patch.aliases.remove)).map(fold));
+                    const add = patch.aliases.add === undefined ? [] : aliases(patch.aliases.add);
+                    next.aliases = [...prior.aliases.filter(alias => !remove.has(fold(alias))), ...add].sort(byAlias);
+                }
+                if (canonicalDigest(next) !== canonicalDigest(prior)) save(next, op.action);
+                break;
+            }
+            case 'index_link': {
+                const [a, b] = pair(op.keys), node = nodes.get(a)!, note = indexLine(op.note, 'note');
+                if (!node.neighbors.some(edge => edge.key === b && edge.note === note))
+                    save({ ...node, neighbors: [...node.neighbors.filter(edge => edge.key !== b), { key: b, note }].sort((x, y) => compareText(x.key, y.key)) }, op.action);
+                break;
+            }
+            case 'index_unlink': {
+                // Edges carried over from merged topics are part of the same visible link.
+                const wanted = pair(op.keys).join(' ');
+                for (const node of [...nodes.values()]) {
+                    const kept = node.neighbors.filter(edge => [finalKey(nodes, node.index_key), finalKey(nodes, edge.key)].sort().join(' ') !== wanted);
+                    if (kept.length !== node.neighbors.length) save({ ...node, neighbors: kept }, op.action);
+                }
+                break;
+            }
+            case 'index_merge': {
+                const from = current(op.from), into = current(op.into);
+                check(from.index_key !== into.index_key, 'usage_invalid', 'A topic cannot merge into itself.', { key: from.index_key });
+                const held = new Set(labelsOf(into).map(fold)), moved: string[] = [];
+                for (const label of labelsOf(from)) if (!held.has(fold(label))) { held.add(fold(label)); moved.push(label); }
+                save({ ...from, state: 'retired', merged_into: into.index_key }, op.action);
+                if (moved.length) save({ ...into, aliases: [...into.aliases, ...moved].sort(byAlias) }, op.action);
+                break;
+            }
+            case 'index_unmerge': {
+                const key = touch(op.indexKey), node = nodes.get(key);
+                check(node?.state === 'retired', 'index_key_unknown', 'No merged index key was found.', { key }, EXIT.notFound);
+                const into = nodes.get(node.merged_into!)!;
+                keys.add(into.index_key);
+                read.add(into.index_key);
+                check(into.state === 'current', 'index_unmerge_order', 'The destination was merged later. Undo that merge first.', { key, into: into.index_key }, EXIT.conflict);
+                const { merged_into: _, ...revived } = node;
+                save({ ...revived, state: 'current' }, op.action);
+                const moved = new Set(labelsOf(node).map(fold)), kept = into.aliases.filter(alias => !moved.has(fold(alias)));
+                if (kept.length !== into.aliases.length) save({ ...into, aliases: kept }, op.action);
+                break;
+            }
+        }
     }
     validateNodes(nodes);
+    const preconditions = [...read].sort().map(key => ({ path: nodePath(key), sha256: before.has(key) ? sha256(bytes(view.root, nodePath(key))!) : null }));
+    for (const key of [...dirty].sort()) {
+        const path = nodePath(key), content = renderNode(nodes.get(key)!);
+        parseNode(content, path);
+        changes.push({ path, beforeDigest: before.has(key) ? sha256(bytes(view.root, path)!) : null, afterDigest: sha256(fileBytes(content)), content });
+    }
     return { changes, keys: [...keys].sort(), preconditions };
 }
 
@@ -221,8 +299,9 @@ export function nodesAfter(view: VaultView, changes: PreviewFile[], records: Loa
     for (const record of records) {
         const keys = record.record.headers.index_keys as string[] | undefined;
         if (repair) check(view.minimumVersion || keys === undefined, 'index_version_invalid', 'Restore the valid root marker before repairing assigned records.', { id: record.id }, EXIT.integrity);
-        for (const key of keys ?? []) check(nodes.get(key)?.state === 'current',
-            'index_key_unknown', 'Record references an unknown Current index key.', { key, id: record.id }, EXIT.conflict);
+        // A merged key stays valid: it resolves to its Current destination.
+        for (const key of keys ?? []) check(nodes.has(key),
+            'index_key_unknown', 'Record references an unknown index key.', { key, id: record.id }, EXIT.conflict);
     }
     return nodes;
 }
@@ -244,14 +323,19 @@ export function projections(view: VaultView, nodes: Map<string, Node>, records: 
         if (!before?.equals(content)) changes.push({ path, content, expected: before ? sha256(before) : null });
     };
     if (catalog) put(CATALOG, renderCatalog(nodes));
-    const selected = new Map([...keys].map(key => [key, [] as Loaded[]]));
+    const selected = new Map([...keys].flatMap(key => [key, finalKey(nodes, key)]).map(key => [key, [] as Loaded[]]));
     const unindexed = new Map(kinds.map(kind => [kind, [] as string[]]));
     for (const record of records) {
         const assigned = record.record.headers.index_keys as string[] | undefined;
-        if (assigned?.length) for (const key of assigned) selected.get(key)?.push(record);
+        if (assigned?.length) for (const key of new Set(assigned.map(key => finalKey(nodes, key)))) selected.get(key)?.push(record);
         else if (record.state === 'current') unindexed.get(record.kind)?.push(record.id);
     }
-    for (const [key, list] of selected) put(listPath(key), renderList(view, list));
+    for (const [key, list] of selected) {
+        if (nodes.get(key)?.state !== 'retired') { put(listPath(key), renderList(view, list)); continue; }
+        // A merged key has no list of its own, so a lookup goes through its node.
+        const before = bytes(view.root, listPath(key));
+        if (before) changes.push({ path: listPath(key), content: null, expected: sha256(before) });
+    }
     for (const [kind, ids] of unindexed) put(unindexedPath(kind), Buffer.from(ids.sort().map(id => id + '\n').join(''), 'ascii'));
     return changes;
 }
@@ -267,37 +351,104 @@ export function orphanedLists(view: VaultView, nodes: ReadonlyMap<string, Node>)
     return changes.sort((a, b) => compareText(a.path, b.path));
 }
 
+/** Current records of one kind without a topic, or null when the set is missing or damaged. */
+export function readUnindexed(view: VaultView, kind: Kind): string[] | null {
+    const text = bytes(view.root, unindexedPath(kind))?.toString('latin1');
+    if (text === undefined || !/^(?:ctx_[0-9a-f]{32}\n)*$/.test(text)) return null;
+    const ids = text.split('\n').filter(Boolean);
+    return new Set(ids).size === ids.length ? ids : null;
+}
+
+/**
+ * Checks the topic lists and unassigned sets against the Current rows of the areas read, without opening a record.
+ * A Current record is in its kind's set or in a topic list, never both, so anything else means a row was lost or
+ * altered. `doubtful` holds the records that only their own files can answer for.
+ */
+export function topicMembership(view: VaultView, kinds: Kind[], rows: Row[]) {
+    const listed = new Map<string, Set<string>>(), listedKinds = new Map<string, string>();
+    for (const entry of indexEntries(view.root)) {
+        const key = /^([a-z0-9]+(?:-[a-z0-9]+)*)\.index\.md$/.exec(entry.name)?.[1];
+        if (!key || key === 'catalog' || !indexFileStat(view.root, nodePath(key))) continue;
+        let lines: string[];
+        // A damaged list accounts for nothing; the query that needs it reports it.
+        try { lines = graphRows(utf8(bytes(view.root, listPath(key))!), 'current'); }
+        catch (error) { if (error instanceof WhyveError && error.code === 'index_repair_required') continue; throw error; }
+        for (const line of lines) {
+            const [, id, kind] = /^.* · id=(ctx_[0-9a-f]{32}); kind=([a-z]+); state=current; /.exec(line) ?? [];
+            if (!id) continue;
+            if (!listed.has(id)) listed.set(id, new Set());
+            listed.get(id)!.add(key);
+            listedKinds.set(id, kind);
+        }
+    }
+    const unassigned = new Map(kinds.map(kind => [kind, readUnindexed(view, kind)] as const).map(([kind, ids]) => [kind, ids && new Set(ids)] as const));
+    const current = new Set<string>(), doubtful = new Set<string>(), mismatched = new Set<Kind>();
+    for (const { fields: { id, kind, state } } of rows) {
+        if (state !== 'current' || !unassigned.has(kind)) continue;
+        current.add(id);
+        const set = unassigned.get(kind);
+        if (set ? set.has(id) === listed.has(id) : !listed.has(id)) {
+            doubtful.add(id);
+            if (set) mismatched.add(kind);
+        }
+    }
+    for (const kind of kinds)
+        if ([...unassigned.get(kind) ?? []].some(id => !current.has(id)) || [...listedKinds].some(([id, of]) => of === kind && !current.has(id))) mismatched.add(kind);
+    return { listed, unassigned, doubtful, mismatched };
+}
+
+/** Follows merge records for a key that has no record list. Node files are read only then. */
+export function resolveKey(view: VaultView, key: string): string {
+    const seen = new Set<string>();
+    let current = key;
+    while (!seen.has(current) && !indexFileStat(view.root, listPath(current)) && indexFileStat(view.root, nodePath(current))) {
+        seen.add(current);
+        const path = nodePath(current), into = parseNode(utf8(bytes(view.root, path)!), path).merged_into;
+        if (!into) break;
+        current = into;
+    }
+    return current;
+}
+
+/** The rows of one topic's record list, Current before History. */
+export function readKeyList(view: VaultView, key: string): { rows: Row[]; digest: string } {
+    const path = listPath(key), raw = view.minimumVersion ? bytes(view.root, path) : null;
+    if (!raw) {
+        check(view.minimumVersion && indexFileStat(view.root, nodePath(key)), 'index_key_unknown', 'Index key is not registered.', { key }, EXIT.notFound);
+        check(false, 'index_repair_required', 'Index record list is missing. Run refresh --fix.', { path }, EXIT.integrity);
+    }
+    const text = utf8(raw), seen = new Set<string>();
+    const rows = (['current', 'history'] as const).flatMap(state => graphRows(text, state).map(rawLine => {
+        const { relativePath, ...fields } = parseNodeRow(rawLine).fields;
+        check(fields.state === state && view.kinds.includes(fields.kind) && !seen.has(fields.id),
+            'index_row_invalid', 'Wrong or duplicate row in semantic index.', { id: fields.id }, EXIT.integrity);
+        seen.add(fields.id);
+        return { rawLine, fields: { ...fields, path: `context/${fields.kind}/${relativePath}` } };
+    }));
+    return { rows, digest: sha256(raw) };
+}
+
 export function queryIndex(view: VaultView, keys: string[], match: 'all' | 'any', kinds: Kind[], strict: boolean) {
     requireGraphFormat(view);
-    const missing: string[] = [], digests: [string, string | null][] = [];
+    const missing: string[] = [], digests: [string, string | null][] = [], resolved = new Set<string>();
     const found = new Map<string, { row: Row; count: number }>();
-    for (const key of keys) {
-        const path = listPath(key);
-        let rows: Row[], digest: string;
+    for (const requested of keys) {
+        let list: ReturnType<typeof readKeyList>;
         try {
-            const raw = view.minimumVersion ? bytes(view.root, path) : null;
-            if (!raw) {
-                check(view.minimumVersion && indexFileStat(view.root, nodePath(key)), 'index_key_unknown', 'Index key is not registered.', { key }, EXIT.notFound);
-                check(false, 'index_repair_required', 'Index record list is missing. Run refresh --fix.', { path }, EXIT.integrity);
-            }
-            digest = sha256(raw);
-            const text = utf8(raw), seen = new Set<string>();
-            rows = (['current', 'history'] as const).flatMap(state => graphRows(text, state).map(rawLine => {
-                const { relativePath, ...fields } = parseNodeRow(rawLine).fields;
-                check(fields.state === state && view.kinds.includes(fields.kind) && !seen.has(fields.id),
-                    'index_row_invalid', 'Wrong or duplicate row in semantic index.', { id: fields.id }, EXIT.integrity);
-                seen.add(fields.id);
-                return { rawLine, fields: { ...fields, path: `context/${fields.kind}/${relativePath}` } };
-            }));
+            const key = view.minimumVersion ? resolveKey(view, requested) : requested;
+            if (resolved.has(key)) continue;
+            resolved.add(key);
+            list = readKeyList(view, key);
         }
         catch (error) {
             if (strict || (error instanceof WhyveError && ['path_unsafe', 'path_escape', 'symlink_path', 'index_key_unknown', 'file_type_invalid'].includes(error.code))) throw error;
-            missing.push(key);
-            digests.push([key, null]);
+            resolved.add(requested);
+            missing.push(requested);
+            digests.push([requested, null]);
             continue;
         }
-        digests.push([key, digest]);
-        for (const row of rows) {
+        digests.push([requested, list.digest]);
+        for (const row of list.rows) {
             const prior = found.get(row.fields.id);
             check(!prior || prior.row.rawLine === row.rawLine, 'index_conflicting_rows', 'Index lists have conflicting rows for one record.', { id: row.fields.id }, EXIT.integrity);
             if (prior) prior.count++;
@@ -312,7 +463,7 @@ export function queryIndex(view: VaultView, keys: string[], match: 'all' | 'any'
     }
     const rowsByKind = new Map<Kind, Row[]>();
     for (const { row, count } of found.values()) {
-        if (match === 'all' && count !== keys.length) continue;
+        if (match === 'all' && count !== resolved.size) continue;
         const list = rowsByKind.get(row.fields.kind);
         if (list) list.push(row);
         else rowsByKind.set(row.fields.kind, [row]);

@@ -127,7 +127,7 @@
             "class": "S",
             "max_items": 16,
             "max_item_chars": 64,
-            "rule": "Sorted unique semantic index keys. Omitted or empty means unassigned."
+            "rule": "Sorted unique semantic index keys. Omitted: not reviewed. Empty: reviewed, no topic fits."
         }
     ],
     "kinds": {

@@ -1,4 +1,4 @@
-# Compatibility contract (Whyve 0.5.0, `context-common/v3`)
+# Compatibility contract (Whyve 0.6.0, `context-common/v3`)
 
 Identifiers: package `@whyve/context` 0.4.x, protocol `context-common/v3`, record
 schemas `context-<kind>/v2`, area index `context-area-index/v2`, root index
@@ -104,7 +104,7 @@ model behavior of the installed plugin.
 
 ## Shared vaults using semantic indexes
 
-Whyve 0.5.0 keeps the `context-common/v3` protocol. A vault that has never
+Whyve 0.6.0 keeps the `context-common/v3` protocol. A vault that has never
 used semantic indexes retains its v2 root index schema. The first successful
 semantic write changes the root schema to `context-root-index/v3` and sets
 `min_whyve_version: "0.4.0"`. Upgrade all clients of the shared vault before
@@ -114,3 +114,13 @@ stated minimum. Preserve the marker during Git merges and run `refresh --fix`
 to rebuild derived lists. Restore the last valid root if the marker is lost.
 Legacy `context-common/v2` vaults require explicit migration before using
 semantic index APIs.
+
+Whyve 0.6.0 stores an empty `index_keys: []` for "reviewed, no topic fits", but
+only in a vault that already uses semantic indexes. Neighbor links are readable
+and writable by 0.4.0 and 0.5.0. A topic merge raises `min_whyve_version` to
+`0.6.0` in the same write, because older writers reject records that keep a
+merged key; upgrade every client of the vault before the first merge.
+In a repository vault (inside a Git work tree) neither the first topic nor the
+first merge raises the minimum on policy authorization alone: it returns
+`needs_approval` unless the request carries `confirmMinimumVersion` for the
+user's agreement.

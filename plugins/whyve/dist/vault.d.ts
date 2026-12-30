@@ -64,6 +64,15 @@ export declare class VaultView {
     legacyArea(kind: Kind): LegacyArea;
     /** Index rows of one area. Throws index errors; callers decide tolerance. */
     rows(kind: Kind): Row[];
+    /**
+     * The area's rows checked against its record files by name, which costs one directory listing while they agree.
+     * A record the index misses is read and listed, and a row without its file is dropped.
+     */
+    inventory(kind: Kind): {
+        rows: Row[];
+        mismatch: boolean;
+        unreadable: boolean;
+    };
     load(relative: string, kind: Kind): Loaded;
     paths(kind: Kind): string[];
     /** Every record of the selected kinds, with pending changes overlaid (null deletes). */

@@ -37,13 +37,22 @@ moves the predecessor to history with reciprocal `supersedes` /
 
 ## Discovery
 
+- `candidates`: union of clues for work or for a draft record (`--input`
+  `{record, action, targetId}`, `--scope`, `--key`, `--id`, `--index-key`,
+  `--keyword`, `--text`, `--kind`, `--no-neighbors`, `--limit`, `--cursor`).
+  Metadata and reasons only; mandatory comparison records come first, then
+  named and referenced records, key, scope, topics, `global`, descendants,
+  neighbors and text matches. The default kinds are decision, intent, document,
+  term and assumption. `coverage` counts other kinds and unassigned records that
+  no clue matched and names what was not queried; `complete` covers only the
+  given clues.
 - `list`: index metadata only, exact filters, no ranking: `--kind`,
   `--state current|history|all`, `--scope S --scope-match
   exact|ancestor|descendant|overlap`, `--key`, `--keyword` (repeatable,
   `--keyword-match all|any`), `--id`, `--text` (substring of title or
   summary), `--created-from/--created-to`, `--updated-from/--updated-to`,
   header conditions `--header KEY=VALUE`, `--header-contains`,
-  `--header-regex`, `--order recent`, `--limit` (default 50, max 100) and
+  `--header-regex`, `--index-state unreviewed|none|assigned`, `--order recent`, `--limit` (default 50, max 100) and
   `--cursor`. `coverage` reports queried and unqueried kinds and whether the
   page is complete; an empty page only means no row matched those filters.
 - `search-headers`: reads header blocks only (`--select howse.*` returns
@@ -52,6 +61,16 @@ moves the predecessor to history with reciprocal `supersedes` /
   sections, sources, quality flags, lifecycle and `contentDigest`. A partial page
   has `complete: false`; continue with `nextCursor` before judging.
 - The kind wrappers (`decision_cli.mjs list …`) narrow `list` to their kind.
+
+## Semantic index
+
+Topics are names with aliases, a scope summary and optional neighbor links; a
+record holds up to 16 keys. A header without `index_keys` is unreviewed, `[]`
+means no topic fits. A merged topic keeps resolving from its old key. The first
+topic raises the vault's minimum Whyve version to 0.4.0, the first merge to
+0.6.0; in a repository vault a policy authorization waits as `needs_approval` for
+either unless the user agreed (`confirmMinimumVersion`). `index-plan inventory|read|apply|verify|rollback` assigns topics to
+existing records from a reviewed plan (see the index skill).
 
 ## Writing
 

@@ -33,20 +33,24 @@ var __importStar = (this && this.__importStar) || (function () {
     };
 })();
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.SEMANTIC_INDEX_MINIMUM = exports.ACTIVE_ROOT_SCHEMA = exports.INDEX_DIR = void 0;
+exports.belowVersion = exports.SEMANTIC_MERGE_MINIMUM = exports.SEMANTIC_INDEX_MINIMUM = exports.ACTIVE_ROOT_SCHEMA = exports.INDEX_DIR = void 0;
 exports.indexKey = indexKey;
 exports.indexKeys = indexKeys;
 exports.indexLine = indexLine;
+exports.repositoryVault = repositoryVault;
 exports.minimumIndexVersion = minimumIndexVersion;
 exports.indexFileStat = indexFileStat;
 exports.indexEntries = indexEntries;
 exports.nodePaths = nodePaths;
 const fs = __importStar(require("node:fs"));
+const path = __importStar(require("node:path"));
 const common_1 = require("./common");
 const filesystem_1 = require("./filesystem");
 exports.INDEX_DIR = 'context/index';
 exports.ACTIVE_ROOT_SCHEMA = 'context-root-index/v3';
 exports.SEMANTIC_INDEX_MINIMUM = '0.4.0';
+/** Records keep their old keys after a merge, which earlier writers reject as unknown. */
+exports.SEMANTIC_MERGE_MINIMUM = '0.6.0';
 function indexKey(value) {
     (0, common_1.check)(typeof value === 'string' && value.length <= 64 && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(value) && value !== 'catalog', 'index_key_invalid', 'Expected a non-reserved lowercase ASCII index key of at most 64 characters.');
     (0, common_1.filename)(value + '.md');
@@ -88,6 +92,17 @@ function compareSemver(a, b) {
         return x < y ? -1 : 1;
     }
     return left.length - right.length;
+}
+const belowVersion = (current, required) => current === undefined || compareSemver(current, required) < 0;
+exports.belowVersion = belowVersion;
+/** A vault inside a Git work tree is treated as shared with other clients. */
+function repositoryVault(vault) {
+    for (let directory = vault;; directory = path.dirname(directory)) {
+        if (fs.existsSync(path.join(directory, '.git')))
+            return true;
+        if (path.dirname(directory) === directory)
+            return false;
+    }
 }
 function minimumIndexVersion(header, schema) {
     const markers = header.split('\n').filter(line => /^min_whyve_version\s*:/.test(line));

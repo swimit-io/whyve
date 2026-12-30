@@ -42,15 +42,18 @@ const common_1 = require("./common");
 const model_1 = require("./model");
 const migrate_project_1 = require("./migrate-project");
 const migrate_format_1 = require("./migrate-format");
-const BOOLEAN = new Set(['json', 'help', 'approved', 'apply', 'fix', 'dry-run', 'raw', 'include-history', 'confirm-legacy-stopped', 'strict-index']);
-const REPEATED = new Set(['index-key', 'kind', 'keyword', 'id', 'section', 'header', 'header-contains', 'header-regex', 'reference', 'select']);
-const VALUES = new Set(['match', 'vault', 'project', 'input', 'state', 'scope', 'scope-match', 'key', 'keyword-match', 'text', 'order', 'limit', 'cursor', 'max-bytes', 'features', 'approval-mode', 'host', 'policy-decision', 'policy-reason', 'meaning', 'lock-timeout-ms', 'to-format', 'plan-dir', 'apply-plan', 'rollback-plan', 'ref-headers', 'created-from', 'created-to', 'updated-from', 'updated-to', ...REPEATED]);
+const index_plan_1 = require("./index-plan");
+const BOOLEAN = new Set(['json', 'help', 'approved', 'apply', 'fix', 'dry-run', 'raw', 'include-history', 'confirm-legacy-stopped', 'strict-index', 'no-neighbors', 'confirm-minimum-version']);
+const REPEATED = new Set(['index-key', 'kind', 'keyword', 'id', 'section', 'header', 'header-contains', 'header-regex', 'reference', 'select', 'text']);
+const VALUES = new Set(['match', 'vault', 'project', 'input', 'state', 'scope', 'scope-match', 'key', 'keyword-match', 'order', 'index-state', 'action', 'target', 'plan', 'log', 'limit', 'cursor', 'max-bytes', 'features', 'approval-mode', 'host', 'policy-decision', 'policy-reason', 'meaning', 'lock-timeout-ms', 'to-format', 'plan-dir', 'apply-plan', 'rollback-plan', 'ref-headers', 'created-from', 'created-to', 'updated-from', 'updated-to', ...REPEATED]);
 const USAGE = `whyve ${common_1.VERSION} (${common_1.PROTOCOL})
   status | capabilities | settings | schema [KIND] | catalog
   init [--features decision,intent] [--approval-mode explicit|auto|adaptive] [--host codex|claude-code]
   list [--input FILE|-] [--kind K]... [--state current|history|all] [--scope S [--scope-match exact|ancestor|descendant|overlap]]
        [--index-key KEY]... [--match all|any] [--key K] [--keyword W]... [--keyword-match all|any] [--id ID]... [--text T] [--header KEY=VALUE]...
-       [--header-contains KEY=VALUE]... [--header-regex KEY=PATTERN]... [--order recent] [--limit N] [--cursor C]
+       [--header-contains KEY=VALUE]... [--header-regex KEY=PATTERN]... [--index-state unreviewed|none|assigned] [--order recent] [--limit N] [--cursor C]
+  candidates [--input FILE|-] [--scope S] [--key K] [--id ID]... [--index-key KEY]... [--keyword W]... [--text T]... [--kind K]...
+       [--action capture|supersede|update --target ID] [--no-neighbors] [--limit N] [--cursor C]    (union of clues, metadata only)
   search-headers [same filters] --header... [--select KEY|NS.*]...
   read ID [--section NAME]... [--max-bytes N] [--cursor C] [--raw]
   check-slot --input FILE          ({record, options?})
@@ -61,6 +64,11 @@ const USAGE = `whyve ${common_1.VERSION} (${common_1.PROTOCOL})
   migrate-project PATH [--dry-run]                       (migrate legacy .bobbin settings to .whyve)
   migrate-project PATH --to-format context-common/v3 --plan-dir DIR (--dry-run | --apply-plan FILE | --rollback-plan FILE) [--ref-headers howse|none]
   runtime recover | runtime adopt --confirm-legacy-stopped
+  index-plan inventory [--kind K]... [--scope S] [--index-state unreviewed|none] [--limit N]
+  index-plan read --id ID...
+  index-plan apply --plan FILE --log FILE [--limit N] [--approved --reference MSG... | --policy-reason TEXT] [--confirm-minimum-version]
+  index-plan verify --log FILE [--plan FILE]
+  index-plan rollback --log FILE [--id ID]... [--approved --reference MSG... | --policy-reason TEXT]
 Common: --vault DIR --project DIR --json. Output is one JSON envelope {ok, result|error}.`;
 function defaultProject() {
     const current = process.env.WHYVE_PROJECT_ROOT ? path.resolve(process.env.WHYVE_PROJECT_ROOT) : process.cwd();
@@ -125,10 +133,11 @@ function headerConditions(flags) {
 function listOptions(flags, defaultKind) {
     const base = flags.input !== undefined ? loadJson(flags.input) : {};
     const kinds = flags.kind ?? (defaultKind && !base.kinds ? [defaultKind] : undefined);
+    (0, common_1.check)(flags.text === undefined || flags.text.length === 1, 'usage_invalid', '--text can be given only once here.');
     const range = (from, to) => flags[from] || flags[to] ? { ...(flags[from] ? { from: flags[from] } : {}), ...(flags[to] ? { to: flags[to] } : {}) } : undefined;
     const extra = {
         indexKeys: flags['index-key'], match: flags.match, kinds, state: flags.state ?? (flags['include-history'] ? 'all' : undefined), scope: flags.scope ? { value: flags.scope, ...(flags['scope-match'] ? { match: flags['scope-match'] } : {}) } : undefined,
-        key: flags.key, keywords: flags.keyword ? { values: flags.keyword, ...(flags['keyword-match'] ? { match: flags['keyword-match'] } : {}) } : undefined, ids: flags.id, textContains: flags.text,
+        key: flags.key, keywords: flags.keyword ? { values: flags.keyword, ...(flags['keyword-match'] ? { match: flags['keyword-match'] } : {}) } : undefined, ids: flags.id, textContains: flags.text?.[0], indexState: flags['index-state'],
         headers: headerConditions(flags), created: range('created-from', 'created-to'), updated: range('updated-from', 'updated-to'), order: flags.order, limit: int(flags.limit, 'limit'), cursor: flags.cursor,
         strictIndex: flags['strict-index'] ? true : undefined, select: flags.select,
     };
@@ -136,6 +145,31 @@ function listOptions(flags, defaultKind) {
         if (v !== undefined)
             base[k] = v;
     return base;
+}
+/** Candidate clues form a union, so every text and keyword is passed as a list. */
+function candidateRequest(flags) {
+    const base = flags.input !== undefined ? loadJson(flags.input) : {};
+    const extra = {
+        scope: flags.scope, key: flags.key, ids: flags.id, indexKeys: flags['index-key'], keywords: flags.keyword, textContains: flags.text, kinds: flags.kind,
+        action: flags.action, targetId: flags.target, neighbors: flags['no-neighbors'] ? false : undefined, limit: int(flags.limit, 'limit'), cursor: flags.cursor,
+    };
+    for (const [k, v] of Object.entries(extra))
+        if (v !== undefined)
+            base[k] = v;
+    return base;
+}
+async function indexPlan(whyve, action, flags) {
+    const approval = { approved: !!flags.approved, references: flags.reference, policyReason: flags['policy-reason'] };
+    const file = () => { (0, common_1.check)(flags.plan !== undefined, 'usage_invalid', 'Provide --plan FILE.'); return loadJson(flags.plan); };
+    const limit = int(flags.limit, 'limit');
+    switch (action) {
+        case 'inventory': return (0, index_plan_1.indexPlanInventory)(whyve, { kinds: flags.kind, scope: flags.scope, indexState: flags['index-state'], limit });
+        case 'read': return (0, index_plan_1.indexPlanRead)(whyve, flags.id ?? []);
+        case 'apply': return (0, index_plan_1.indexPlanApply)(whyve, { ...approval, plan: file(), log: flags.log, limit, confirmMinimumVersion: !!flags['confirm-minimum-version'] });
+        case 'verify': return (0, index_plan_1.indexPlanVerify)(whyve, { log: flags.log, plan: flags.plan === undefined ? undefined : file() });
+        case 'rollback': return (0, index_plan_1.indexPlanRollback)(whyve, { ...approval, log: flags.log, ids: flags.id });
+        default: return (0, common_1.fail)('usage_invalid', 'Expected "index-plan inventory|read|apply|verify|rollback".');
+    }
 }
 function authorization(flags, fallback) {
     if (flags['policy-decision'] || flags['policy-reason'])
@@ -200,6 +234,12 @@ async function runCli(argv) {
             case 'list':
                 result = await whyve.list(listOptions(flags, defaultKind));
                 break;
+            case 'candidates':
+                result = await whyve.candidates(candidateRequest(flags));
+                break;
+            case 'index-plan':
+                result = await indexPlan(whyve, positional[0], flags);
+                break;
             case 'search-headers':
                 result = await whyve.searchHeaders(listOptions(flags, defaultKind));
                 break;
@@ -218,7 +258,8 @@ async function runCli(argv) {
             }
             case 'prepare': {
                 const input = loadJson(flags.input);
-                const request = input.preparedHandle ? { preparedHandle: input.preparedHandle, authorization: authorization(flags, input.authorization) } : { ...input, authorization: authorization(flags, input.authorization) };
+                const request = input.preparedHandle ? { preparedHandle: input.preparedHandle, authorization: authorization(flags, input.authorization) }
+                    : { ...input, authorization: authorization(flags, input.authorization), ...(flags['confirm-minimum-version'] ? { confirmMinimumVersion: true } : {}) };
                 result = await whyve.prepare(request);
                 if (flags.apply && result.status === 'prepared')
                     result = { prepared: result, receipt: await (result.action === 'index' ? whyve.applyIndex(result.handle) : whyve.apply(result.handle)) };
@@ -248,7 +289,7 @@ async function runCli(argv) {
             return common_1.EXIT.integrity;
         }
         process.stdout.write(JSON.stringify({ ok: true, result }) + '\n');
-        return 0;
+        return command === 'index-plan' && result.ok === false ? common_1.EXIT.conflict : 0;
     }
     catch (error) {
         const e = (0, common_1.toWhyveError)(error);

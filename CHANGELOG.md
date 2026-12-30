@@ -2,6 +2,35 @@
 
 Whyve (formerly Bobbin) ships as a single package with a single version number. The historical 0.2.0–0.15.0 entries at the end describe Context Plugins release sets, whose component versions could differ; Whyve 0.3.0 (2026-09-26) restarts the product line, so Whyve 0.3.0 and 0.4.0 are unrelated to the historical Context Plugins releases with the same numbers.
 
+## 0.6.0 — Gather related records and keep topics tidy — 2026-12-30
+
+The protocol stays `context-common/v3`.
+
+### Added
+
+- `candidates()` / `whyve candidates` gathers related records as metadata from a
+  union of clues (scope ancestors and descendants, `global`, key, references,
+  topics and their neighbors, keywords, text), with the reasons for each match,
+  mandatory comparison records first and coverage of what was not matched.
+- Topic states: `[]` means "reviewed, no topic fits", `list` filters by
+  `indexState` (`--index-state`), and writes report `index: {status, keys,
+  inherited}`.
+- Topic links (`index_link`, `index_unlink`), merges (`index_merge`,
+  `index_unmerge`) and `capabilities().indexOps`.
+- `whyve index-plan` and the `index` skill give existing records topics from a
+  reviewable plan that can be resumed, verified and selectively rolled back.
+
+### Changed
+
+- A supersede without `indexKeys` keeps the predecessor's topics.
+- `patch.indexKeys: []` now stores "no topic fits"; use `null` to return a record
+  to unreviewed.
+- The context, decision and intent skills gather candidates before settling a
+  direction or recording.
+- The first topic merge requires Whyve 0.6.0 for that vault.
+- In a repository vault, the first topic and the first merge need the user's
+  agreement (`confirmMinimumVersion`, `--confirm-minimum-version`) or approval;
+  policy authorization alone returns `needs_approval`.
 
 ## 0.5.0 — Preserve record timestamps and fix latest-first sorting — 2026-12-29
 

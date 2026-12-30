@@ -9,6 +9,8 @@ export { compileRegex } from './regex';
 export { parseDocument as parseLegacyDocument } from './documents';
 export { convertV2 } from './legacy';
 export { migrateFormat } from './migrate-format';
+export { indexPlanInventory, indexPlanRead, indexPlanApply, indexPlanVerify, indexPlanRollback, INDEX_PLAN_SCHEMA } from './index-plan';
+export type { IndexPlan, IndexPlanNode, IndexPlanApplyOptions, IndexPlanRollbackOptions, IndexPlanInventoryOptions } from './index-plan';
 export { WhyveError, canonicalJson, canonicalDigest, normalizedKey, canonicalScope, canonicalKey, scopesOverlap, fileBytes, newId, PROTOCOL, VERSION, EXIT } from './common';
 export type { Json } from './common';
 export { UNICODE_VERSION } from './unicode';

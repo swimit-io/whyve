@@ -1,10 +1,13 @@
 import * as fs from 'node:fs';
+import * as path from 'node:path';
 import { check, codepoints, EXIT, filename, VERSION } from './common';
 import { contained } from './filesystem';
 
 export const INDEX_DIR = 'context/index';
 export const ACTIVE_ROOT_SCHEMA = 'context-root-index/v3';
 export const SEMANTIC_INDEX_MINIMUM = '0.4.0';
+/** Records keep their old keys after a merge, which earlier writers reject as unknown. */
+export const SEMANTIC_MERGE_MINIMUM = '0.6.0';
 
 export function indexKey(value: unknown): string {
     check(typeof value === 'string' && value.length <= 64 && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(value) && value !== 'catalog',
@@ -48,6 +51,15 @@ function compareSemver(a: string, b: string): number {
         return x < y ? -1 : 1;
     }
     return left.length - right.length;
+}
+
+export const belowVersion = (current: string | undefined, required: string) => current === undefined || compareSemver(current, required) < 0;
+/** A vault inside a Git work tree is treated as shared with other clients. */
+export function repositoryVault(vault: string): boolean {
+    for (let directory = vault; ; directory = path.dirname(directory)) {
+        if (fs.existsSync(path.join(directory, '.git'))) return true;
+        if (path.dirname(directory) === directory) return false;
+    }
 }
 
 export function minimumIndexVersion(header: string, schema?: string): string | undefined {

@@ -38,4 +38,4 @@ For setup trouble, check Node.js and rerun init (`$whyve:init` or `/whyve:init`)
 
 ## Semantic index discovery
 
-Use the context skill’s `catalog`, `list --index-key`, and `read` flow. The catalog exposes names, aliases and scope summaries. The agent chooses the keys, and Whyve validates the assignments and writes the projections. The first successful semantic write marks the shared vault as requiring Whyve 0.4.0 or later.
+The context skill gathers related records with `candidates` (scope, key, topics and neighbors, keywords and text) and then reads only what matters. The `catalog` exposes topic names, aliases and scope summaries; the agent chooses the keys, and Whyve validates them and writes the projections. The `index` skill gives existing records topics from a reviewable plan and keeps topics tidy (aliases, links, merges). The first successful semantic write marks the shared vault as requiring Whyve 0.4.0 or later, and the first topic merge 0.6.0.

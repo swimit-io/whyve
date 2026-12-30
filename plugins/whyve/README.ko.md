@@ -35,3 +35,7 @@ Codex나 Claude Code를 다시 시작하고 프로젝트에서 `$whyve:init`(Cod
 ## 문의와 라이선스
 
 설정이 안 되면 Node.js 버전을 확인하고 해당 프로젝트에서 init(`$whyve:init` 또는 `/whyve:init`)을 다시 실행하세요. 일반 버그는 [GitHub 이슈](https://github.com/swimit-io/whyve/issues), 보안 문제는 [비공개 보안 신고](https://github.com/swimit-io/whyve/security/advisories/new)로 알려주세요. 라이선스는 [Apache-2.0](https://github.com/swimit-io/whyve/blob/main/LICENSE)입니다.
+
+## 의미 인덱스로 탐색하기
+
+context 스킬은 `candidates`(범위, key, 주제와 이웃, 키워드·문자열)로 관련 기록을 모은 뒤 필요한 것만 읽습니다. `catalog`에는 주제의 이름·별칭·범위 요약이 있고, 에이전트가 키를 고르면 Whyve가 검증해 파생 목록을 씁니다. `index` 스킬은 검토 가능한 계획으로 기존 기록에 주제를 배정하고 주제(별칭, 이웃, 병합)를 관리합니다. 의미 인덱스를 처음 저장하면 공유 볼트는 Whyve 0.4.0 이상이, 주제를 처음 병합하면 0.6.0 이상이 필요합니다.

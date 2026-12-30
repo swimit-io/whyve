@@ -95,7 +95,7 @@ optional, D is derived and managed by the core, C is conditionally required.
 | 15 | retired_at | timestamp | C | 0 | Required for history records. |
 | 16 | lifecycle_reason | reason | C | 0 | Required for history records; allowed values are per kind. |
 | 17 | section_delimiter | delimiter | D | 40 | Present only when a section is framed. |
-| 18 | index_keys | string_list | S | 16x64 | Sorted unique semantic index keys. Omitted or empty means unassigned. |
+| 18 | index_keys | string_list | S | 16x64 | Sorted unique semantic index keys. Omitted: not reviewed. Empty: reviewed, no topic fits. |
 
 ## 4. Kinds
 

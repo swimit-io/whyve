@@ -131,6 +131,9 @@ Every command prints one JSON envelope `{"ok":true,"result":…}` or
 
 ```sh
 whyve list --kind decision --scope app --scope-match overlap --key storage-backend
+whyve list --index-state unreviewed --limit 20
+whyve candidates --scope app/storage --index-key storage --keyword offline
+whyve candidates --input draft.json          # {record, action?, targetId?}
 whyve read ctx_… --section Decision
 whyve compare --input compare.json            # {record, action?, targetId?, expand?}
 whyve prepare --input write.json --approved --reference msg/d385 --apply
@@ -139,6 +142,8 @@ whyve prepare --input handle.json --approved --apply   # {"preparedHandle":"prep
 whyve apply prep_…
 whyve search-headers --header-regex 'howse.thread=^thread/' --select 'howse.*'
 whyve refresh --fix
+whyve index-plan inventory --kind decision --limit 20
+whyve index-plan apply --plan plan.json --log .whyve/index-plan-log.jsonl
 ```
 
 `--input -` reads JSON from stdin. `--approved` and `--policy-*` override an
@@ -156,6 +161,24 @@ the final directory flush failed. If a writer is killed, `recoverRuntime()` /
 `whyve runtime recover` verifies that the writer's process is no longer running
 and rolls back the journal.
 
+## Index mismatches
+
+`list`, `candidates` and `compare` check each area index against the record file
+names; `list` with `indexState` and `candidates` with topics also check the topic
+lists. When an index and the files disagree, what the files show is included and
+the reply says so:
+
+- `list` and `candidates` report `{kind, reason: "index_mismatch", recovery:
+  "refresh --fix"}` in `coverage.unqueried`, and `coverage.complete` is false.
+  `list` also adds it to `warnings` and returns `total` and `remaining` as null.
+- `compare` takes the comparison set from the files and adds `warnings:
+  [{code: "index_mismatch", kind, recovery}]`.
+
+`refresh({fix: true})` (`whyve refresh --fix`) rebuilds the indexes. `list` with
+`indexKeys` and no `indexState` reads the topic lists as they are. A row whose
+file name and ID are right but whose scope, key or title is wrong is found by
+`refresh` only.
+
 ## Electron
 
 Install the tarball as a production dependency and use the library from the main
@@ -170,15 +193,21 @@ your own IPC. Keep the writable vault outside the read-only ASAR; Whyve needs no
 `list()` with `match: "all"` (intersection, the default) or `"any"` (union).
 The result reports Current unassigned records in `coverage.unindexedCount`
 across queried kinds. The existing exact filters still cover those records.
-`read(id).indexKeys` is always an array.
+`read(id).indexKeys` is always an array; `read(id).headers.index_keys` tells
+"never reviewed" (absent) from "no topic fits" (`[]`), and
+`list({indexState: 'unreviewed' | 'none' | 'assigned'})` filters on that state.
 
 Add `indexKeys` to the capture record, supersede successor, or update patch.
-An omitted update field preserves the assignment and an empty array clears it.
+`[]` records that no topic fits. When omitted, a capture stays unreviewed, an
+update keeps its keys and a successor inherits the predecessor's keys;
+`patch.indexKeys: null` returns a record to unreviewed. Prepared results and
+write receipts carry `index: {status, keys, inherited}` with status `assigned`,
+`none`, `unreviewed` or `not_active`.
 An update that changes only the assignment keeps `updatedAt`, so `updated` ranges
 and `order: "recent"` are unaffected. To backfill existing records, send
 `indexKeys` as the only record change in the patch (node fields such as
 `indexOps` may accompany it). Any other change to the record moves `updatedAt`.
-For node changes, attach `indexOps` (create/update), `indexActor` and
+For node changes, attach `indexOps`, `indexActor` and
 `catalogDigest` to the mutation. Bundled changes follow the record approval.
 For node-only maintenance, use `mutation.action: "index"`; the dedicated
 `iprep_` handle goes to `applyIndex()`. A node-only policy decision of
@@ -188,3 +217,63 @@ and return `WriteReceipt.recordId`.
 If an index write returns `stale_input`, refresh the catalog and prepare the
 operation again. `refresh --fix` rebuilds projections from canonical files.
 Semantic index writes are supported on local v3 vaults.
+
+### Topic links and merges
+
+`capabilities().indexOps` lists the supported operations: `index_create`,
+`index_update` (name, summary, scope, alias add/remove), `index_link` and
+`index_unlink` (one undirected neighbor edge with a note), `index_merge` and
+`index_unmerge`. A merge retires `from` into `into` and moves its names to
+aliases; record headers keep their keys, and old keys resolve to the current
+topic. The first merge raises the vault's minimum Whyve version to 0.6.0.
+In a repository vault, a policy-authorized `prepare` that creates the first topic
+or merges for the first time returns `needs_approval`; pass
+`confirmMinimumVersion: true` (CLI `--confirm-minimum-version`) once the user has
+agreed to the raise.
+`index_unmerge` revives a topic while its destination is still current.
+
+## Related candidates
+
+`candidates(request)` returns metadata for the union of the clues `record`
+(with `action`, `targetId`), `scope`, `key`, `ids`, `indexKeys`, `neighbors`
+(default true), `keywords`, `textContains` and, to limit kinds, `kinds`
+(default decision, intent, document, term, assumption). Each item lists its
+`reasons` and whether it is a mandatory comparison record; mandatory records come
+first. Nothing is ranked away: follow `nextCursor`. `coverage` reports
+`byReason`, `otherKinds`, `unindexedOutside` (current records without a topic
+that no clue matched), `unqueried`, `unresolvedIndexKeys` and `unresolvedIds`.
+`unresolvedIds` lists record IDs that were named (`ids`, the target, typed
+references) or are mandatory and could not be found in this vault; it makes
+`complete` false. A record of an unread kind, a damaged area or a stale index is
+still looked up as `read(id)` does it.
+`coverage.complete` covers only the given clues. Judge from bodies:
+`compare({record, expand: {ids}})` for the draft, `read(id)` otherwise.
+
+## Index plans
+
+`indexPlanInventory`, `indexPlanRead`, `indexPlanApply`, `indexPlanVerify` and
+`indexPlanRollback` (CLI `whyve index-plan …`) give existing records topics from a
+plan the caller wrote:
+
+```json
+{"schema":"whyve-index-plan/v1","actor":"agent/indexer",
+ "nodes":[{"indexKey":"storage","name":"Storage","summary":"Where records are stored.","scopeBody":"Storage backends."}],
+ "assignments":[{"id":"ctx_…","indexKeys":["storage"]}],
+ "links":[]}
+```
+
+`howse-index-plan/v1` plans are read too. Apply writes one record at a time through
+`prepare`/`apply`, only to records without topics, and stops if a preview would
+change anything but `index_keys`. Before each write it appends the record's
+digests and previous keys to the apply log, so an interrupted run can be repeated,
+verified and rolled back (only records still byte-identical to what it wrote).
+With `limit`, a run adds only the topics and links its records need (`deferred`)
+until one leaves nothing `pending`. `remaining` of apply and rollback is counted
+before their writes and adjusted by them (`basis: "before_writes"`); if the vault
+cannot be counted it holds `unconfirmed`. Rollback lists restored records whose
+file was not canonical before the run under `bytesDiffer`. A limited run holding
+only `[]` records in a vault without topics adds one planned topic. `verify` counts
+planned records that became history under `plan.notCurrent`, not as matches; when
+its integrity check fails, `remaining` is `unconfirmed`.
+`explicit` mode needs `approved` with `references`; a repository vault needs
+`confirmMinimumVersion` for its first topic.

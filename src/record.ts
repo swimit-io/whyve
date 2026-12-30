@@ -375,10 +375,8 @@ export function recordFromInput(input: RecordInput, options: BuildOptions): Stor
     }
     else check(input.key === undefined, 'key_invalid', `${kind} records do not take a key; omit key.`);
     if (input.keywords?.length) headers.keywords = input.keywords;
-    if (input.indexKeys !== undefined) {
-        const keys = indexKeys(input.indexKeys);
-        if (keys.length) headers.index_keys = keys;
-    }
+    // An empty list is stored: it records "reviewed, no topic fits" and differs from an absent header.
+    if (input.indexKeys !== undefined) headers.index_keys = indexKeys(input.indexKeys);
     if (input.tags?.length) headers.tags = input.tags;
     headers.created_at = options.now;
     if (derived) headers.quality_flags = ['summary_derived'];

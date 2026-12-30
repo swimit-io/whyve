@@ -141,4 +141,4 @@ Whyve는 Apache-2.0 오픈소스이며 한 사람이 만들고 유지합니다. 
 
 ## 의미 인덱스로 탐색하기
 
-`whyve catalog`의 이름·별칭·범위 요약으로 키를 고른 뒤 `whyve list --index-key content --index-key revenue-model --match all`과 `whyve read ID`로 본문을 확인합니다. 아직 배정되지 않은 기록은 기존 정확 필터로 찾을 수 있습니다. 의미 인덱스를 처음 저장하면 공유 볼트의 최소 와이브 버전이 **0.4.0**으로 설정됩니다. [Node API](docs/node-api.ko.md#의미-인덱스)에서 입력과 승인 규칙을 확인할 수 있습니다.
+`whyve candidates --scope S`는 여러 독립 단서(상위·하위 범위, `global`, key, ID, 주제와 이웃, 키워드, 문자열)로 관련 기록을 한 번에 모아 일치 이유와 함께 메타데이터로 보여 주고, 필요한 것만 `whyve read ID`로 엽니다. 주제는 `whyve catalog`에서 고릅니다. 주제가 없는 기록도 범위·key로 찾을 수 있고, 어느 단서에도 걸리지 않으면 건수로 알려 줍니다. 기존 기록에 주제를 붙일 때는 `index` 스킬이 `whyve index-plan`을 검토 가능한 계획으로 실행하며, 재개·검증·선택 복원이 됩니다. 의미 인덱스를 처음 저장하면 공유 볼트의 최소 와이브 버전이 **0.4.0**, 주제를 처음 병합하면 **0.6.0**으로 올라갑니다. [Node API](docs/node-api.ko.md#의미-인덱스)에서 입력과 승인 규칙을 확인할 수 있습니다.

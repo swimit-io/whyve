@@ -1,7 +1,7 @@
 import { ACTIVE_ROOT_SCHEMA, minimumIndexVersion } from './index-format';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { check, fail, canonicalDigest, canonicalKey, compareText, requireId, scopesOverlap, sha256, strictJson, EXIT, WhyveError } from './common';
+import { check, fail, canonicalDigest, canonicalKey, compareText, requireId, scopesOverlap, sha256, strictJson, EXIT, WhyveError, nfc } from './common';
 import { bytes, canonicalFileName, contained, readText, utf8 } from './filesystem';
 import { MODEL, KINDS, spec, isKind } from './model';
 import { StoredRecord, parseRecordText, kindOf, computeFlags, isHostKey, sectionText } from './record';
@@ -185,6 +185,30 @@ export class VaultView {
         const area = this.legacyArea(kind), parsed = parseAreaIndex(area.text);
         const lines = new Map([...area.text.split('\n')].map(l => [/<!-- context-entry (\{.*\}) -->$/.exec(l)?.[1] ?? '', l]));
         return [...parsed.current, ...parsed.history].map(row => ({ fields: rowFromV2(row, kind), rawLine: [...lines.values()].find(l => l.includes(`"id":"${row.id}"`)) ?? '' }));
+    }
+    /**
+     * The area's rows checked against its record files by name, which costs one directory listing while they agree.
+     * A record the index misses is read and listed, and a row without its file is dropped.
+     */
+    inventory(kind: Kind): { rows: Row[]; mismatch: boolean; unreadable: boolean } {
+        const indexed = this.rows(kind);
+        if (this.format !== 'v3') return { rows: indexed, mismatch: false, unreadable: false };
+        const files = new Map(this.paths(kind).map(relative => [nfc(relative), relative]));
+        const rows = indexed.filter(row => files.delete(nfc(row.fields.path))), ids = new Set(rows.map(row => row.fields.id));
+        const mismatch = rows.length !== indexed.length || files.size > 0;
+        let unreadable = false;
+        for (const relative of files.values()) {
+            try {
+                const row = rowOf(this.load(relative, kind), this.projections);
+                // A copy of a listed record is not a second record.
+                if (!ids.has(row.fields.id)) { rows.push(row); ids.add(row.fields.id); }
+            }
+            catch (error) {
+                if (!(error instanceof WhyveError) || ['path_unsafe', 'path_escape', 'symlink_path'].includes(error.code)) throw error;
+                unreadable = true;
+            }
+        }
+        return { rows, mismatch, unreadable };
     }
     load(relative: string, kind: Kind): Loaded {
         const content = readText(this.root, relative);

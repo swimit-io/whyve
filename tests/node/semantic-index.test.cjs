@@ -168,7 +168,7 @@ test('3 · projection write sets, reassignments and independent exact cursors', 
     const before = await w.read(added.recordId);
     await reassign(w, before.id, []);
     const after = await w.read(before.id);
-    assert.equal(after.headers.index_keys, undefined);
+    assert.deepEqual(after.headers.index_keys, [], 'an empty list records "reviewed, no topic fits"');
     assert.deepEqual(after.sources, before.sources);
     assert.equal(after.authorizationSource, before.authorizationSource);
 });
@@ -243,7 +243,7 @@ test('4 · staged approval, first activation, competing keys and crash recovery'
 test('5 · repair reconstructs missing and same-length stale projections, then writes zero files', async t => {
     const { w, vault } = await setup(t);
     fs.mkdirSync(path.join(vault, '.git'));
-    await nodes(w, make('alpha'), make('beta'));
+    await w.applyIndex((await w.prepare({ mutation: { action: 'index', ...await graph(w, [make('alpha'), make('beta')]) }, authorization: auth, confirmMinimumVersion: true })).handle);
     await capture(w, 'observation', { indexKeys: ['alpha'] });
     await capture(w, 'observation', { title: 'Unassigned' });
     const snapshot = tree(vault);
@@ -346,7 +346,9 @@ test('8 · root version gate, shared vaults, Git, legacy compatibility and cloud
     await capture(w, 'observation');
     assert.match(read(vault, ROOT), /context-root-index\/v2/);
     assert.deepEqual((await w.catalog()).items, []);
-    await nodes(w, make('alpha'));
+    const waiting = await prepareNodes(w, [make('alpha')]);
+    assert.equal(waiting.status, 'needs_approval', 'a repository vault does not raise its minimum on policy alone');
+    await w.applyIndex((await w.prepare({ preparedHandle: waiting.handle, authorization: USER })).handle);
     const root = read(vault, ROOT);
     assert.match(root, /context-root-index\/v3/);
     assert.match(root, /min_whyve_version: "0\.4\.0"/);

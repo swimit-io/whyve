@@ -48,6 +48,10 @@ settings or plugins, publish, or act externally.
 
 ## Write flow
 
+Before recording a meaning, `candidates` with `{"record": …, "action": …}` lists
+related records as metadata, mandatory ones first; pass any that may conflict to
+`compare` as `expand.ids`. It informs the judgment and never blocks a write.
+
 Write the request as a JSON file, then `prepare` it. `--apply` applies a
 `prepared` result in the same call; the receipt is the confirmation, so do not
 re-read the record.
@@ -91,7 +95,7 @@ flag.
 |---|---|
 | `prepared` | Frozen preview. With `--apply` the result holds `receipt.status: "applied"`. |
 | `needs_review` | Existing records must be judged first (`remaining`). Run `compare` with the same record, judge every ID in `result.receipt.mandatory` from its actual `sections`, then `prepare` again with `"comparison"` (the receipt, copied verbatim) and `"semanticReview"`. |
-| `needs_approval` | Explicit mode or an `ask` assessment refused policy authorization. Ask the user; after approval write `{"preparedHandle":"<handle>"}` to a file and run `prepare --input FILE --approved --apply`. The frozen preview is not rebuilt from new meaning. |
+| `needs_approval` | Explicit mode or an `ask` assessment refused policy authorization, or the write raises a repository vault's minimum Whyve version (see `reason`). Ask the user; after approval write `{"preparedHandle":"<handle>"}` to a file and run `prepare --input FILE --approved --apply`. The frozen preview is not rebuilt from new meaning. |
 | `needs_archive` | The body exceeds 256 KiB. Store the original unchanged as ARCHIVE (split by the returned `chunks`) and capture a shorter record whose `sources` cite it. Never condense meaning silently. |
 
 Judgments (`semanticReview.judgments[] = {id, judgment, reason}`):
@@ -129,8 +133,14 @@ record bodies before making a semantic judgment. Reuse an existing key for a
 synonym. Assign a new key only when no existing node fits.
 
 Set `record.indexKeys` for capture, `successor.indexKeys` for supersede or
-`patch.indexKeys` for update. When adding keys to existing records, make
-`indexKeys` the only patch field so their update time stays unchanged. To create
+`patch.indexKeys` for update; use `[]` when you reviewed it and no topic fits.
+Omitting it leaves a capture unreviewed, keeps an update's keys and makes a
+successor inherit the predecessor's keys; `patch.indexKeys: null` returns a
+record to unreviewed. The prepared result and receipt report this as
+`index: {status: assigned|none|unreviewed|not_active, keys, inherited}`
+(`not_active`: the vault has no topics yet, so `[]` is not stored). When adding
+keys to existing records, make `indexKeys` the only patch field so their update
+time stays unchanged. To create
 a needed node in the same write, attach
 `indexOps`, `indexActor` (the host role ID or an explicit standalone caller ID),
 and the latest `catalogDigest` to the mutation:
@@ -150,6 +160,8 @@ target node changes, read the latest catalog and prepare again.
 
 For a node-only operation, use `mutation.action: "index"` with the same three
 fields. For example, `{"action":"index_update","indexKey":"revenue-model","patch":{"aliases":{"add":["Revenue structure"]}}}`
-adds an alias. Supply `--policy-decision record --policy-reason "..."` for
+adds an alias. `index_link`, `index_unlink`, `index_merge` and
+`index_unmerge` and the migration of existing records are in the
+[index skill](../../index/SKILL.md). Supply `--policy-decision record --policy-reason "..."` for
 automatic node-only maintenance, including in explicit mode. Pass the returned
 `iprep_` handle to `apply`. Node-only `ask` holds the frozen preview for user approval.

@@ -14,14 +14,14 @@ DEC는 현재나 이후의 행동을 이끄는, 범위가 정해진 사용자의
 ## 조회와 판단
 
 1. 선택 신호에만 움직인다. 사용자가 선택을 말하거나 묻거나 바꿀 때다. 기존 결정과 맞는 요청을 실행할 때는 조회하지 않는다. 이번 응답에서 이미 읽은 본문은 그사이 쓰기가 없었다면 다시 쓴다.
-2. 메타데이터로 행을 찾고 필요한 본문만 읽는다.
+2. 관련 기록을 메타데이터로 모으고 필요한 본문만 읽는다.
 
    ```bash
-   node /loaded/whyve/skills/decision/scripts/decision_cli.mjs list --scope pkg/storage --scope-match overlap
+   node /loaded/whyve/skills/decision/scripts/decision_cli.mjs candidates --scope pkg/storage --keyword offline
    node /loaded/whyve/skills/decision/scripts/decision_cli.mjs read '<id>'
    ```
 
-   `list`는 순위 없이 정확히 거른다(`--key`, `--keyword`, 제목·요약 부분 문자열 `--text`). `coverage.complete`와 `nextCursor`를 확인한다. 빈 결과는 부재의 증거가 아니며 vault 전체를 다시 뒤질 이유도 아니다. scope를 모르면 묻는다. 같은 선택이면 돌려받은 `scope`와 `key`를 그대로 쓰고 비슷한 key를 새로 만들지 않는다.
+   `candidates`는 단서의 합집합이다: 이 scope와 상위·하위, `global`, `--key`, `--index-key` 주제와 이웃, `--keyword`, `--text`. 관련 intent 등 다른 kind도 함께 나온다. `coverage.complete`와 `nextCursor`, 살피지 못한 범위(`unindexedOutside`, `unqueried`)를 확인한다. 빈 결과는 부재의 증거가 아니며 vault 전체를 다시 뒤질 이유도 아니다. scope를 모르면 묻는다. 같은 선택이면 돌려받은 `scope`와 `key`를 그대로 쓰고 비슷한 key를 새로 만들지 않는다. 정확한 slot 하나만 필요하면 `list`로 좁힌다.
 3. 실제 `Decision`, `Rationale`, `Rejected alternatives`, 비어 있지 않은 `Revisit conditions`를 비교한다. 맞으면 조용히 진행한다.
 4. 충돌하거나 이유가 바뀌면 본 답변보다 먼저 그 section들을 인용하고, 재평가 조건을 `satisfied`, `no evidence`, `ambiguous` 중 하나로 그대로 적는다. `satisfied`는 저장된 조건을 성립시키는 현재 사실이 있을 때만 쓰며, 요청된 행동 자체는 근거가 아니다. 영향받는 행동은 멈춘다(그 행동을 진행시키는 코드·파일·명령 변경 금지). 그리고 두 선택지를 담은 질문 하나를 한다. 유지(행동을 하지 않음) 또는 교체(그 명시적 선택 뒤에만 진행). 조건 충족은 재평가 권한이지 구현 권한이 아니다. 명시적 선택이 기록 내용을 확정하고 기록도 승인하므로 따로 저장 여부를 묻지 않는다.
 5. 원래 요청을 먼저 끝내고, 성숙한 선택은 milestone마다 한 번 제안한다. 거절·보류된 후보는 새 근거 없이 다시 제안하지 않는다.
@@ -113,7 +113,7 @@ EOF
 node /loaded/whyve/skills/decision/scripts/decision_cli.mjs prepare --input /tmp/whyve-dec-supersede.json --approved --apply
 ```
 
-`comparison`과 `semanticReview`가 없으면 결과는 `needs_review`이고 아무것도 쓰지 않는다. 이전 기록은 이력으로 `retired/`에 옮겨지고 후속 기록에는 `supersedes`가 남는다.
+`comparison`과 `semanticReview`가 없으면 결과는 `needs_review`이고 아무것도 쓰지 않는다. 이전 기록은 이력으로 `retired/`에 옮겨지고 후속 기록에는 `supersedes`가 남으며, `indexKeys`를 지정하지 않으면 이전 기록의 주제를 이어받는다.
 
 ## Withdraw
 

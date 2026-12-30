@@ -38,6 +38,7 @@ exports.readHeaders = readHeaders;
 exports.createWhyve = createWhyve;
 const index_format_1 = require("./index-format");
 const semantic_index_1 = require("./semantic-index");
+const candidates_1 = require("./candidates");
 const fs = __importStar(require("node:fs"));
 const path = __importStar(require("node:path"));
 const node_crypto_1 = require("node:crypto");
@@ -134,6 +135,9 @@ const statDigest = (root, paths) => (0, common_1.canonicalDigest)(paths.map(p =>
 catch {
     return [p, null, null];
 } }));
+const RECOVERY = 'refresh --fix';
+/** The ID and topics each file held, kept while the file is unchanged so that it is not opened again. */
+const fileTopics = new Map();
 const newHandle = (index) => (index ? 'iprep_' : 'prep_') + (0, node_crypto_1.randomBytes)(16).toString('hex');
 const utf8Length = (text) => Buffer.byteLength(text, 'utf8');
 class Whyve {
@@ -189,7 +193,7 @@ class Whyve {
     }
     capabilities() {
         return { schema: 'whyve-capabilities/v3', version: common_1.VERSION, protocol: model_1.MODEL.protocol, kinds: model_1.MODEL.kinds, limits: model_1.LIMITS, regex: { syntax: 're2-subset', flags: ['i'], maxBytes: model_1.LIMITS.regex_bytes, unsupported: regex_1.REGEX_UNSUPPORTED },
-            methods: ['capabilities', 'status', 'list', 'searchHeaders', 'read', 'checkSlot', 'validateReadReceipt', 'compare', 'prepare', 'apply', 'catalog', 'applyIndex'] };
+            methods: ['capabilities', 'status', 'list', 'searchHeaders', 'read', 'checkSlot', 'validateReadReceipt', 'compare', 'candidates', 'prepare', 'apply', 'catalog', 'applyIndex'], indexOps: [...semantic_index_1.INDEX_OPS] };
     }
     async status() {
         return this.locked(() => {
@@ -426,16 +430,25 @@ class Whyve {
         if (o.state)
             applied.push('state');
         const ids = o.ids ? new Set(o.ids) : null, text = o.textContains === undefined ? null : (0, common_1.nfc)(o.textContains);
-        const rows = [], seen = new Set();
+        const rows = [], seen = new Set(), current = [];
         for (const kind of kinds) {
             let all;
             try {
-                all = graph ? graph.rowsByKind.get(kind) ?? [] : view.rows(kind);
+                if (graph)
+                    all = graph.rowsByKind.get(kind) ?? [];
+                else {
+                    const found = view.inventory(kind);
+                    all = found.rows;
+                    if (found.mismatch) {
+                        unqueried.push({ kind, reason: 'index_mismatch', recovery: RECOVERY });
+                        warnings.push({ code: 'index_mismatch', kind, recovery: RECOVERY });
+                    }
+                }
             }
             catch (e) {
                 if (strict || !(e instanceof common_1.WhyveError) || ['path_escape', 'symlink_path'].includes(e.code))
                     throw e;
-                unqueried.push({ kind, reason: 'index_invalid' });
+                unqueried.push({ kind, reason: 'index_invalid', recovery: RECOVERY });
                 warnings.push({ code: 'area_index_invalid', kind });
                 continue;
             }
@@ -444,6 +457,8 @@ class Whyve {
                 const f = row.fields;
                 (0, common_1.check)(!seen.has(f.id), 'index_duplicate_entry', 'Record ID is indexed more than once.', { id: f.id }, common_1.EXIT.integrity);
                 seen.add(f.id);
+                if (f.state === 'current')
+                    current.push(row);
                 if (state !== 'all' && f.state !== state)
                     continue;
                 if (scope) {
@@ -468,28 +483,41 @@ class Whyve {
                 rows.push(row);
             }
         }
-        return { rows, kinds, queried, graph, unqueried: unqueried.sort((a, b) => (0, common_1.compareText)(a.kind, b.kind)), applied };
+        return { rows, current, kinds, queried, graph, unqueried: unqueried.sort((a, b) => (0, common_1.compareText)(a.kind, b.kind)), applied };
     }
     headerValues(view, row) {
         return view.format === 'v3' ? readHeaders(this.vault, row.fields.path) : view.load(row.fields.path, row.fields.kind).record.headers;
     }
+    /** What the record's own file says. A row that names another ID is replaced by the file's row. */
+    canonical(view, row) {
+        const file = (0, filesystem_1.contained)(this.vault, row.fields.path);
+        const { ino, size, mtimeNs, ctimeNs } = fs.statSync(file, { bigint: true }), stamp = `${ino}:${size}:${mtimeNs}:${ctimeNs}`;
+        let kept = fileTopics.get(file);
+        if (kept?.stamp !== stamp) {
+            const headers = this.headerValues(view, row);
+            fileTopics.set(file, kept = { stamp, id: headers.id, keys: headers.index_keys });
+        }
+        return { row: kept.id === row.fields.id ? row : (0, vault_1.rowOf)(view.load(row.fields.path, row.fields.kind), view.projections), keys: kept.keys };
+    }
     async list(input = {}) {
         return this.locked(() => {
-            const o = options(input, ['kinds', 'state', 'scope', 'key', 'created', 'updated', 'keywords', 'ids', 'textContains', 'headers', 'order', 'strictIndex', 'limit', 'cursor', 'indexKeys', 'match'], 'list');
+            const o = options(input, ['kinds', 'state', 'scope', 'key', 'created', 'updated', 'keywords', 'ids', 'textContains', 'headers', 'order', 'strictIndex', 'limit', 'cursor', 'indexKeys', 'match', 'indexState'], 'list');
             const limit = pageLimit(o.limit, model_1.LIMITS.list_default, model_1.LIMITS.list_max), view = this.view(), warnings = [];
             (0, common_1.check)(o.order === undefined || ['default', 'recent'].includes(o.order), 'usage_invalid', 'order must be default or recent.');
             (0, common_1.check)(o.match === undefined || (o.indexKeys !== undefined && ['all', 'any'].includes(o.match)), 'usage_invalid', 'match requires indexKeys and must be all or any.');
             (0, common_1.check)(o.indexKeys === undefined || (Array.isArray(o.indexKeys) && o.indexKeys.length > 0), 'usage_invalid', 'indexKeys must be a non-empty list.');
+            (0, common_1.check)(o.indexState === undefined || ['unreviewed', 'none', 'assigned'].includes(o.indexState), 'usage_invalid', 'indexState must be unreviewed, none or assigned.');
             const graphRequest = o.indexKeys && { keys: [...new Set(o.indexKeys.map(index_format_1.indexKey))].sort(), match: o.match ?? 'all' };
             const selected = this.filterRows(view, o, warnings, graphRequest);
             let rows = selected.rows, scan, stats = '';
-            if (o.headers !== undefined) {
-                // ponytail: every page rescans candidate headers (16 KiB each); add an opt-in projection if this becomes slow.
-                const matches = compileConditions(o.headers);
+            if (o.headers !== undefined || o.indexState !== undefined) {
+                // ponytail: every page rescans header conditions (16 KiB per file); add an opt-in projection if this becomes slow.
+                const conditions = o.headers === undefined ? null : compileConditions(o.headers), scanned = [];
                 let errors = 0;
-                rows = rows.filter(row => {
+                const examine = (row, test) => {
+                    scanned.push(row.fields.path);
                     try {
-                        return matches(this.headerValues(view, row));
+                        return test();
                     }
                     catch (e) {
                         if (e instanceof common_1.WhyveError && (!graphRequest || !['path_unsafe', 'path_escape', 'symlink_path'].includes(e.code))) {
@@ -499,10 +527,56 @@ class Whyve {
                         }
                         throw e;
                     }
-                });
-                scan = { scanned: selected.rows.length, errors };
-                stats = statDigest(this.vault, selected.rows.map(r => r.fields.path));
-                selected.applied.push('headers');
+                };
+                // Without a semantic index no record has a topic state. With one, the topic lists name the assigned
+                // Current records, so only unassigned ones are opened to tell "not reviewed" from "none fits".
+                const wanted = (keys) => o.indexState === (keys === undefined ? 'unreviewed' : keys.length ? 'assigned' : 'none');
+                if (o.indexState !== undefined && !view.minimumVersion)
+                    rows = o.indexState === 'unreviewed' ? rows : [];
+                // Rows of a topic query come from the lists themselves, so their files are asked.
+                else if (o.indexState !== undefined && selected.graph)
+                    rows = rows.filter(row => examine(row, () => wanted(this.canonical(view, row).keys)));
+                else if (o.indexState !== undefined) {
+                    const member = (0, semantic_index_1.topicMembership)(view, selected.queried, selected.current);
+                    const damaged = (reason, kind) => {
+                        if (!selected.unqueried.some(u => u.kind === kind && u.reason === reason)) {
+                            selected.unqueried.push({ kind, reason, recovery: RECOVERY });
+                            warnings.push({ code: reason, kind, recovery: RECOVERY });
+                        }
+                    };
+                    for (const kind of selected.queried)
+                        if (!member.unassigned.get(kind))
+                            damaged('unindexed_invalid', kind);
+                    for (const kind of member.mismatched)
+                        damaged('index_mismatch', kind);
+                    rows = rows.flatMap(row => {
+                        const { id, kind, state } = row.fields, unsure = state !== 'current' || member.doubtful.has(id);
+                        if (!unsure && member.listed.has(id))
+                            return o.indexState === 'assigned' ? [row] : [];
+                        if (!unsure && o.indexState === 'assigned')
+                            return [];
+                        let answer = row;
+                        const keep = examine(row, () => {
+                            const file = this.canonical(view, row);
+                            if (file.row.fields.id !== id)
+                                damaged('index_mismatch', kind);
+                            answer = file.row;
+                            return wanted(file.keys);
+                        });
+                        return keep ? [answer] : [];
+                    });
+                    selected.unqueried.sort((a, b) => (0, common_1.compareText)(a.kind, b.kind));
+                }
+                if (conditions) {
+                    scanned.length = 0;
+                    rows = rows.filter(row => examine(row, () => conditions(this.headerValues(view, row))));
+                }
+                scan = { scanned: scanned.length, errors };
+                stats = statDigest(this.vault, scanned);
+                if (o.headers !== undefined)
+                    selected.applied.push('headers');
+                if (o.indexState !== undefined)
+                    selected.applied.push('indexState');
             }
             const recent = (o.order ?? 'default') === 'recent', rank = (s) => s === 'current' ? 0 : 1;
             // Stored offsets can differ, so recency compares instants rather than timestamp text.
@@ -526,7 +600,7 @@ class Whyve {
                 items.push(row);
                 size += bytes;
             }
-            const end = offset + items.length, partial = !!graph?.missing.length || selected.unqueried.some(g => g.reason === 'index_invalid' || g.reason === 'area_unavailable');
+            const end = offset + items.length, partial = !!graph?.missing.length || selected.unqueried.some(g => g.reason !== 'not_requested' && g.reason !== 'feature_disabled');
             return {
                 schema: 'whyve-list/v3', items,
                 coverage: { ...graphCoverage, requestedFilters: selected.applied, queriedKinds: selected.queried, unqueried: selected.unqueried, total: partial ? null : rows.length, returned: items.length, preceding: offset, remaining: partial ? null : rows.length - end,
@@ -681,12 +755,27 @@ class Whyve {
         });
     }
     /** Mandatory and optional comparison sets (docs/record-model.md; design 3.4). Meaning is judged by the caller. */
-    comparisonSet(view, input, action, targetId, expand) {
+    comparisonSet(view, input, action, targetId, expand, slots = true) {
         const probe = this.candidateView(input), kind = probe.kind, mandatory = new Map(), expansion = new Map();
         const add = (map, id, reason) => { if (!map.get(id)?.includes(reason))
             map.set(id, [...(map.get(id) ?? []), reason]); };
         const preconditions = new Set([vault_1.REGISTRY]);
-        const loaded = new Map();
+        const loaded = new Map(), mismatched = new Set(), unreadable = new Set();
+        const areaRows = (of) => {
+            const found = view.inventory(of);
+            if (found.mismatch)
+                mismatched.add(of);
+            if (found.unreadable)
+                unreadable.add(of);
+            return found.rows;
+        };
+        // A row that is about to be compared is named by its file, in case the index holds a wrong ID.
+        const fileId = (row) => {
+            const { id } = this.canonical(view, row).row.fields;
+            if (id !== row.fields.id)
+                mismatched.add(row.fields.kind);
+            return id;
+        };
         const set_find = (id) => { const found = loaded.get(id) ?? view.find(id); loaded.set(found.id, found); return found; };
         if (targetId !== undefined) {
             const target = view.find(targetId);
@@ -695,14 +784,15 @@ class Whyve {
             if (action === 'supersede')
                 add(mandatory, target.id, 'target');
         }
-        if ((0, model_1.spec)(kind).slot !== 'none' && view.kinds.includes(kind)) {
+        if (slots && (0, model_1.spec)(kind).slot !== 'none' && view.kinds.includes(kind)) {
             preconditions.add((0, vault_1.areaIndexPath)(kind));
             const records = kind === 'term' ? view.scan([kind]) : null;
-            const rows = view.rows(kind).filter(r => r.fields.state === 'current' && r.fields.id !== (action === 'update' ? targetId : undefined));
+            const rows = areaRows(kind).filter(r => r.fields.state === 'current' && r.fields.id !== (action === 'update' ? targetId : undefined));
             for (const row of rows) {
                 let reason = null;
                 if (kind === 'term') {
-                    const r = records.find(x => x.id === row.fields.id);
+                    // A row whose ID is wrong still points at its file.
+                    const r = records.find(x => x.id === row.fields.id) ?? records.find(x => (0, common_1.nfc)(x.path) === (0, common_1.nfc)(row.fields.path));
                     if ((0, vault_1.slotRelation)(probe, (0, vault_1.slotView)(r))) {
                         reason = 'term_overlap';
                         loaded.set(r.id, r);
@@ -711,7 +801,7 @@ class Whyve {
                 else if (row.fields.key === probe.key && (0, common_1.scopesOverlap)(row.fields.scope, probe.scope))
                     reason = row.fields.scope === probe.scope ? 'exact_slot' : (0, model_1.spec)(kind).slot === 'decision-overlap' ? 'scope_overlap' : 'same_key';
                 if (reason)
-                    add(mandatory, row.fields.id, reason);
+                    add(mandatory, fileId(row), reason);
             }
         }
         for (const entry of input.sources ?? [])
@@ -725,11 +815,11 @@ class Whyve {
             for (const k of view.kinds) {
                 if (!(expand.sameScope || (expand.crossKindKey && ['decision', 'intent'].includes(kind) && ['decision', 'intent'].includes(k) && k !== kind)))
                     continue;
-                for (const row of view.rows(k).filter(r => r.fields.state === 'current')) {
+                for (const row of areaRows(k).filter(r => r.fields.state === 'current')) {
                     if (expand.sameScope && row.fields.scope === probe.scope)
-                        add(expansion, row.fields.id, 'same_scope');
+                        add(expansion, fileId(row), 'same_scope');
                     if (expand.crossKindKey && k !== kind && ['decision', 'intent'].includes(k) && row.fields.key === probe.key && (0, common_1.scopesOverlap)(row.fields.scope, probe.scope))
-                        add(expansion, row.fields.id, 'cross_kind_key');
+                        add(expansion, fileId(row), 'cross_kind_key');
                 }
             }
             for (const id of expand.ids ?? []) {
@@ -743,7 +833,8 @@ class Whyve {
         }
         for (const id of mandatory.keys())
             expansion.delete(id);
-        return { mandatory, expansion, preconditions: [...preconditions].sort(common_1.compareText).map(p => ({ path: p, sha256: (0, filesystem_1.digestOrNull)(this.vault, p) })), loaded };
+        return { mandatory, expansion, preconditions: [...preconditions].sort(common_1.compareText).map(p => ({ path: p, sha256: (0, filesystem_1.digestOrNull)(this.vault, p) })), loaded,
+            mismatched: [...mismatched].sort(common_1.compareText), unreadable: unreadable.size > 0 };
     }
     async compare(request) {
         return this.locked(() => {
@@ -791,7 +882,8 @@ class Whyve {
             const receipt = { schema: 'whyve-comparison-receipt/v1', ...receiptBase, reads, preconditions: set.preconditions, mandatory: mandatoryIds, complete: mandatoryIds.every(id => reads.some(r => r.id === id)) };
             const mandatoryTotal = mandatoryIds.length, mandatoryDelivered = delivered.filter(i => i.mandatory).length;
             return { schema: 'whyve-comparison/v3', items: shown, receipt,
-                coverage: { mandatoryTotal, mandatoryDelivered, expansionTotal: items.length - mandatoryTotal, expansionDelivered: delivered.length - mandatoryDelivered, remaining: items.length - end, complete: receipt.complete && end === items.length },
+                coverage: { mandatoryTotal, mandatoryDelivered, expansionTotal: items.length - mandatoryTotal, expansionDelivered: delivered.length - mandatoryDelivered, remaining: items.length - end, complete: receipt.complete && !set.unreadable && end === items.length },
+                ...(set.mismatched.length ? { warnings: set.mismatched.map(of => ({ code: 'index_mismatch', kind: of, recovery: RECOVERY })) } : {}),
                 nextCursor: end < items.length ? encodeCursor({ v: 3, ...handle, offset: end }) : null };
         });
     }
@@ -801,6 +893,37 @@ class Whyve {
             this.checkReceiptShape(receipt);
             const stale = [...receipt.reads.map(r => ({ path: r.path, sha256: r.sha256 })), ...receipt.preconditions].filter(p => (0, filesystem_1.digestOrNull)(this.vault, p.path) !== p.sha256).map(p => p.path);
             return { valid: !stale.length && receipt.vault === (0, common_1.canonicalDigest)((0, filesystem_1.identity)(this.vault)), stale };
+        });
+    }
+    /** Every record any clue points to, without bodies. Reading and judging them stays with the caller. */
+    async candidates(input) {
+        return this.locked(() => {
+            // A JSON copy drops undefined members, which canonical digests cannot represent.
+            const o = options(JSON.parse(JSON.stringify(input ?? {})), ['record', 'action', 'targetId', 'scope', 'key', 'ids', 'indexKeys', 'neighbors', 'keywords', 'textContains', 'kinds', 'limit', 'cursor'], 'candidates');
+            const limit = pageLimit(o.limit, model_1.LIMITS.list_default, model_1.LIMITS.list_max), view = this.view();
+            const action = o.action ?? (o.targetId ? 'supersede' : 'capture');
+            (0, common_1.check)(['capture', 'supersede', 'update'].includes(action), 'usage_invalid', 'action must be capture, supersede, or update.');
+            (0, common_1.check)(action === 'capture' || typeof o.targetId === 'string', 'usage_invalid', `${action} candidates require targetId.`);
+            const found = (0, candidates_1.collectCandidates)(view, o, { action, enabled: loadSettings(this.project).enabled,
+                probe: o.record === undefined ? null : this.candidateView(o.record),
+                mandatory: slots => this.comparisonSet(view, o.record, action, o.targetId, undefined, slots),
+                canonical: row => this.canonical(view, row) });
+            const { cursor: _c, limit: _l, ...request } = o;
+            const handle = { method: 'candidates', vault: (0, common_1.canonicalDigest)((0, filesystem_1.identity)(this.vault)), request: (0, common_1.canonicalDigest)(request), snapshot: (0, common_1.canonicalDigest)({ items: found.items, coverage: found.coverage }) };
+            const { offset } = openCursor(o.cursor, handle, found.items.length);
+            const items = [];
+            let size = 0;
+            for (const item of found.items.slice(offset, offset + limit)) {
+                const bytes = utf8Length(JSON.stringify(item));
+                if (items.length && size + bytes > model_1.LIMITS.list_page_bytes)
+                    break;
+                items.push(item);
+                size += bytes;
+            }
+            const end = offset + items.length;
+            return { schema: 'whyve-candidates/v1', items,
+                coverage: { ...found.coverage, returned: items.length, remaining: found.items.length - end, complete: !found.partial && end === found.items.length },
+                nextCursor: end < found.items.length ? encodeCursor({ v: 3, ...handle, offset: end }) : null };
         });
     }
     checkReceiptShape(receipt) {
@@ -868,7 +991,7 @@ class Whyve {
                 const made = createRecord(mutation.record, id);
                 write(made.relative, null, made.content);
                 slotChanged.add(id);
-                return { changes, recordId: id, slotChanged, touched: [...touched], flags: (0, record_1.computeFlags)(made.record) };
+                return { changes, recordId: id, slotChanged, touched: [...touched], flags: (0, record_1.computeFlags)(made.record), topics: made.record.headers.index_keys };
             }
             case 'supersede': {
                 const predecessor = this.findCurrent(view, mutation.id, mutation.expectedDigest), successorKind = mutation.successor?.kind;
@@ -885,7 +1008,7 @@ class Whyve {
                 write(made.relative, null, made.content);
                 retire(predecessor, 'superseded', [{ relation: 'superseded-by', ref: successorId }, { relation: 'retirement-note', ref: mutation.reason.trim() }]);
                 slotChanged.add(successorId);
-                return { changes, recordId: successorId, slotChanged, touched: [...touched], flags: (0, record_1.computeFlags)(made.record) };
+                return { changes, recordId: successorId, slotChanged, touched: [...touched], flags: (0, record_1.computeFlags)(made.record), topics: made.record.headers.index_keys };
             }
             case 'retire': {
                 const loaded = this.findCurrent(view, mutation.id, mutation.expectedDigest);
@@ -903,7 +1026,7 @@ class Whyve {
                 if (loaded.kind === 'assumption')
                     (0, common_1.check)(extra.some(s => s.relation === 'evidence'), 'usage_invalid', 'Confirming or refuting an assumption needs an evidence source.');
                 retire(loaded, mutation.reason, extra);
-                return { changes, recordId: loaded.id, slotChanged, touched: [...touched], flags: [] };
+                return { changes, recordId: loaded.id, slotChanged, touched: [...touched], flags: [], topics: loaded.record.headers.index_keys };
             }
             case 'discard': {
                 const loaded = this.findCurrent(view, mutation.id, mutation.expectedDigest);
@@ -912,7 +1035,7 @@ class Whyve {
                 (0, common_1.check)(!inbound.length, 'inbound_reference', 'Referenced records cannot be discarded.', { ids: inbound.map(r => r.id) }, common_1.EXIT.conflict);
                 write(loaded.path, loaded.digest, null);
                 touched.add(loaded.kind);
-                return { changes, recordId: loaded.id, slotChanged, touched: [...touched], flags: [] };
+                return { changes, recordId: loaded.id, slotChanged, touched: [...touched], flags: [], topics: loaded.record.headers.index_keys };
             }
             case 'rename': {
                 const loaded = this.findCurrent(view, mutation.id, mutation.expectedDigest);
@@ -936,7 +1059,7 @@ class Whyve {
                     write(relative, null, content);
                 }
                 touched.add(loaded.kind);
-                return { changes, recordId: loaded.id, slotChanged, touched: [...touched], flags: (0, record_1.computeFlags)(record) };
+                return { changes, recordId: loaded.id, slotChanged, touched: [...touched], flags: (0, record_1.computeFlags)(record), topics: record.headers.index_keys };
             }
             case 'update': {
                 const loaded = this.findCurrent(view, mutation.id, mutation.expectedDigest);
@@ -958,13 +1081,10 @@ class Whyve {
                         else
                             delete h[field];
                     }
-                if (patch.indexKeys !== undefined) {
-                    const keys = (0, index_format_1.indexKeys)(patch.indexKeys);
-                    if (keys.length)
-                        h.index_keys = keys;
-                    else
-                        delete h.index_keys;
-                }
+                if (patch.indexKeys === null)
+                    delete h.index_keys;
+                else if (patch.indexKeys !== undefined)
+                    h.index_keys = (0, index_format_1.indexKeys)(patch.indexKeys);
                 const mode = (0, model_1.spec)(kind).update;
                 let contentChanged = false;
                 if (patch.body !== undefined) {
@@ -1034,7 +1154,7 @@ class Whyve {
                     slotChanged.add(loaded.id);
                 write(loaded.path, loaded.digest, content);
                 touched.add(kind);
-                return { changes, recordId: loaded.id, slotChanged, touched: [...touched], flags: (0, record_1.computeFlags)(record) };
+                return { changes, recordId: loaded.id, slotChanged, touched: [...touched], flags: (0, record_1.computeFlags)(record), topics: h.index_keys };
             }
         }
         return (0, common_1.fail)('usage_invalid', 'Unknown mutation action.');
@@ -1071,6 +1191,37 @@ class Whyve {
                 m.successorId = (0, common_1.newId)();
         }
         return m;
+    }
+    /** Fixes the topic keys a write stores, so a merge between prepare and apply cannot change the rendered bytes. */
+    freezeIndexKeys(view, mutation) {
+        delete mutation.indexInherited;
+        const m = mutation;
+        const target = m.action === 'capture' ? m.record : m.action === 'supersede' ? m.successor : m.action === 'update' ? m.patch : undefined;
+        if (!(0, common_1.object)(target))
+            return;
+        const active = !!view.minimumVersion || (Array.isArray(m.indexOps) && m.indexOps.some((op) => (0, common_1.object)(op) && op.action === 'index_create'));
+        if (m.action === 'supersede' && target.indexKeys === undefined && view.minimumVersion) {
+            // A successor stays findable under its predecessor's topics. "No topic fits" is not inherited: review again.
+            const inherited = view.find(m.id).record.headers.index_keys;
+            if (inherited?.length) {
+                target.indexKeys = inherited;
+                mutation.indexInherited = true;
+            }
+        }
+        const keys = target.indexKeys;
+        // A vault without a semantic index stores neither the empty marker nor its removal.
+        if (!active && ((Array.isArray(keys) && !keys.length) || (keys === null && m.action === 'update')))
+            delete target.indexKeys;
+    }
+    /** Stores what each assigned key means once this request's node operations apply, so a key merged here is never written. */
+    resolveIndexKeys(view, mutation) {
+        const m = mutation;
+        const target = m.action === 'capture' ? m.record : m.action === 'supersede' ? m.successor : m.action === 'update' ? m.patch : undefined;
+        const ops = (m.indexOps ?? []);
+        if (!(0, common_1.object)(target) || !Array.isArray(target.indexKeys) || !target.indexKeys.length || !(view.minimumVersion || ops.length))
+            return;
+        const nodes = ops.length ? (0, semantic_index_1.nodesAfter)(view, (0, semantic_index_1.planNodes)(view, ops, m.indexActor, m.now).changes, []) : (0, semantic_index_1.readNodes)(view);
+        target.indexKeys = [...new Set((0, index_format_1.indexKeys)(target.indexKeys).map(key => (0, semantic_index_1.finalKey)(nodes, key)))].sort();
     }
     needsArchive(mutation) {
         const input = mutation.action === 'capture' ? mutation.record : mutation.action === 'supersede' ? mutation.successor : null;
@@ -1192,8 +1343,24 @@ class Whyve {
         const plan = mutation.action === 'index'
             ? { changes: [], recordId: '', slotChanged: new Set(), touched: [], flags: [] }
             : this.plan(view, mutation, auth);
-        const nodes = graph?.indexOps?.length ? (0, semantic_index_1.planNodes)(view, graph.indexOps, graph.indexActor, mutation.now, plan.recordId || undefined) : null;
-        return { ...plan, changes: [...plan.changes, ...(nodes?.changes ?? [])], keys: nodes?.keys ?? [], nodePreconditions: nodes?.preconditions };
+        const ops = graph?.indexOps ?? [];
+        const nodes = ops.length ? (0, semantic_index_1.planNodes)(view, ops, graph.indexActor, mutation.now, plan.recordId || undefined) : null;
+        const changes = [...plan.changes, ...(nodes?.changes ?? [])];
+        // Older clients cannot read topics, and older writers reject merged keys, so the first of either raises the
+        // vault's minimum version, visibly in the preview.
+        const required = ops.some(op => op.action === 'index_merge') ? index_format_1.SEMANTIC_MERGE_MINIMUM : ops.some(op => op.action === 'index_create') ? index_format_1.SEMANTIC_INDEX_MINIMUM : undefined;
+        const raisesMinimum = required && (0, index_format_1.belowVersion)(view.minimumVersion, required) ? required : undefined;
+        if (raisesMinimum) {
+            const content = (0, vault_1.renderRoot)(view.kinds, raisesMinimum);
+            changes.push({ path: vault_1.ROOT_INDEX, beforeDigest: (0, filesystem_1.digestOrNull)(this.vault, vault_1.ROOT_INDEX), afterDigest: (0, common_1.sha256)((0, common_1.fileBytes)(content)), content });
+        }
+        const active = !!view.minimumVersion || ops.some(op => op.action === 'index_create');
+        const topics = (plan.topics ?? []);
+        const index = mutation.action === 'index' ? undefined : {
+            status: !active ? 'not_active' : plan.topics === undefined ? 'unreviewed' : topics.length ? 'assigned' : 'none',
+            keys: [...topics], inherited: !!mutation.indexInherited
+        };
+        return { ...plan, changes, index, raisesMinimum, keys: nodes?.keys ?? [], nodePreconditions: nodes?.preconditions };
     }
     checkGraphPreconditions(file, view) {
         const graph = this.graphInput(view, file.mutation);
@@ -1243,7 +1410,7 @@ class Whyve {
         if (file.action === 'index')
             return { ...common, handle: file.handle, action: 'index', indexKeys: file.indexKeys,
                 status: pending ? 'needs_approval' : 'prepared', ...(pending ? { reason: file.reason } : {}) };
-        const record = { ...common, action: file.action, recordId: file.record_id, qualityFlags: (0, record_1.describeFlags)(file.quality_flags) };
+        const record = { ...common, action: file.action, recordId: file.record_id, qualityFlags: (0, record_1.describeFlags)(file.quality_flags), index: file.index };
         return pending ? { ...record, status: 'needs_approval', reason: file.reason } : { ...record, status: 'prepared' };
     }
     async prepare(request) {
@@ -1251,13 +1418,16 @@ class Whyve {
             (0, common_1.check)((0, common_1.object)(request), 'usage_invalid', 'prepare needs a request object.');
             if ('preparedHandle' in request)
                 return this.approvePrepared(options(request, ['preparedHandle', 'authorization'], 'prepare'));
-            const o = options(request, ['mutation', 'authorization', 'comparison', 'semanticReview'], 'prepare');
+            const o = options(request, ['mutation', 'authorization', 'comparison', 'semanticReview', 'confirmMinimumVersion'], 'prepare');
+            (0, common_1.check)(o.confirmMinimumVersion === undefined || typeof o.confirmMinimumVersion === 'boolean', 'usage_invalid', 'confirmMinimumVersion must be a boolean.');
             const view = this.writableView();
             this.cleanupPrepared();
             const mutation = this.normalize(o.mutation);
             if (mutation.action === 'index')
                 (0, common_1.check)(!('comparison' in o) && !('semanticReview' in o), 'usage_invalid', 'Index-only changes do not accept record comparisons.');
+            this.freezeIndexKeys(view, mutation);
             const graph = this.graphInput(view, mutation);
+            this.resolveIndexKeys(view, mutation);
             const archive = this.needsArchive(mutation);
             if (archive)
                 return archive;
@@ -1266,7 +1436,9 @@ class Whyve {
                 : this.reviewGate(view, mutation, 'comparison' in o ? o.comparison : undefined, 'semanticReview' in o ? o.semanticReview : undefined);
             if (gate.gate)
                 return gate.gate;
-            const auth = this.checkAuthorization(o.authorization, planned.touched, mutation.action === 'index');
+            let auth = this.checkAuthorization(o.authorization, planned.touched, mutation.action === 'index');
+            if (auth.approved && planned.raisesMinimum && o.authorization.source === 'policy' && !o.confirmMinimumVersion && (0, index_format_1.repositoryVault)(this.vault))
+                auth = { ...auth, approved: false, reason: `This change raises the minimum Whyve version to ${planned.raisesMinimum} for everyone who shares this repository; the user must approve it.` };
             const records = mutation.action === 'index' ? [] : this.checkIntegrity(view, planned.changes, planned.slotChanged, gate.separate);
             if (graph)
                 (0, semantic_index_1.nodesAfter)(view, planned.changes, records);
@@ -1282,7 +1454,7 @@ class Whyve {
             const file = { schema: 'whyve-prepared/v1', handle: newHandle(mutation.action === 'index'), created_at: new Date().toISOString(),
                 state: auth.approved ? 'prepared' : 'needs_approval', action: mutation.action, record_id: planned.recordId,
                 mutation, authorization: o.authorization, separate: [...gate.separate].sort(common_1.compareText), binding: this.binding(view), preconditions,
-                changes: planned.changes, quality_flags: planned.flags, ...(planned.nodePreconditions ? { nodePreconditions: planned.nodePreconditions } : {}),
+                changes: planned.changes, quality_flags: planned.flags, ...(planned.index ? { index: planned.index } : {}), ...(planned.nodePreconditions ? { nodePreconditions: planned.nodePreconditions } : {}),
                 ...(mutation.action === 'index' ? { indexKeys: planned.keys } : {}), ...(auth.approved ? {} : { reason: auth.reason }) };
             this.savePrepared(file);
             return this.preview(file);
@@ -1311,7 +1483,7 @@ class Whyve {
         if (graph)
             (0, semantic_index_1.nodesAfter)(view, planned.changes, records);
         const { reason: _, ...approved } = file;
-        const next = { ...approved, state: 'prepared', authorization: o.authorization, changes: planned.changes, quality_flags: planned.flags };
+        const next = { ...approved, state: 'prepared', authorization: o.authorization, changes: planned.changes, quality_flags: planned.flags, ...(planned.index ? { index: planned.index } : {}) };
         this.savePrepared(next);
         return this.preview(next);
     }
@@ -1336,7 +1508,7 @@ class Whyve {
             const settings = loadSettings(this.project);
             const auth = { ...file.authorization, mode: settings.mode };
             const legacyFinish = (status, changedPaths) => {
-                const receipt = { status, handle, recordId: file.record_id, changedPaths, qualityFlags: (0, record_1.describeFlags)(file.quality_flags), indexDigest: this.indexDigest(this.view(), view.kinds), authorization: auth };
+                const receipt = { status, handle, recordId: file.record_id, changedPaths, qualityFlags: (0, record_1.describeFlags)(file.quality_flags), index: file.index, indexDigest: this.indexDigest(this.view(), view.kinds), authorization: auth };
                 this.savePrepared({ ...file, state: 'applied', receipt });
                 return receipt;
             };
@@ -1346,7 +1518,9 @@ class Whyve {
             const planned = this.fullPlan(view, file.mutation, file.authorization, graph);
             (0, common_1.check)((0, common_1.canonicalDigest)(planned.changes) === (0, common_1.canonicalDigest)(file.changes), 'plan_invalid', 'The prepared preview no longer matches the vault; prepare again.', {}, common_1.EXIT.conflict);
             const indexOnly = file.action === 'index', first = !view.minimumVersion;
-            const records = indexOnly && !first ? [] : this.checkIntegrity(view, file.changes, planned.slotChanged, new Set(file.separate));
+            // Merging moves records between lists, so it reads every record even without a record change.
+            const regroups = !!graph?.indexOps?.some(op => op.action === 'index_merge' || op.action === 'index_unmerge');
+            const records = indexOnly && !first && !regroups ? [] : this.checkIntegrity(view, file.changes, planned.slotChanged, new Set(file.separate));
             const changes = file.changes.map(c => ({ path: c.path, content: c.content === null ? null : (0, common_1.fileBytes)(c.content), expected: c.beforeDigest }));
             for (const kind of planned.touched) {
                 const current = (0, filesystem_1.bytes)(this.vault, (0, vault_1.areaIndexPath)(kind));
@@ -1358,8 +1532,10 @@ class Whyve {
             }
             const nodes = (0, semantic_index_1.nodesAfter)(view, file.changes, records);
             const activates = first && nodes.size > 0;
-            const keys = new Set();
+            const keys = new Set(regroups ? nodes.keys() : []);
             for (const change of file.changes) {
+                if (change.path === vault_1.ROOT_INDEX)
+                    continue;
                 if (change.path.startsWith(index_format_1.INDEX_DIR + '/')) {
                     if (change.beforeDigest === null)
                         keys.add(change.path.slice(index_format_1.INDEX_DIR.length + 1, -3));
@@ -1374,7 +1550,8 @@ class Whyve {
                         keys.add(key);
             }
             if (activates) {
-                changes.push({ path: vault_1.ROOT_INDEX, content: (0, common_1.fileBytes)((0, vault_1.renderRoot)(view.kinds, index_format_1.SEMANTIC_INDEX_MINIMUM)), expected: (0, filesystem_1.digestOrNull)(this.vault, vault_1.ROOT_INDEX) });
+                if (!changes.some(change => change.path === vault_1.ROOT_INDEX))
+                    changes.push({ path: vault_1.ROOT_INDEX, content: (0, common_1.fileBytes)((0, vault_1.renderRoot)(view.kinds, index_format_1.SEMANTIC_INDEX_MINIMUM)), expected: (0, filesystem_1.digestOrNull)(this.vault, vault_1.ROOT_INDEX) });
                 const merge = this.mergeAttributes(true);
                 if (merge)
                     changes.push(merge);
@@ -1389,7 +1566,7 @@ class Whyve {
             };
             const receipt = indexOnly
                 ? { ...common, indexKeys: file.indexKeys, catalogDigest: digestAfter(semantic_index_1.catalogPath) }
-                : { ...common, recordId: file.record_id, qualityFlags: (0, record_1.describeFlags)(file.quality_flags), indexDigest: (0, common_1.canonicalDigest)({
+                : { ...common, recordId: file.record_id, qualityFlags: (0, record_1.describeFlags)(file.quality_flags), index: file.index, indexDigest: (0, common_1.canonicalDigest)({
                         root: digestAfter(vault_1.ROOT_INDEX), registry: view.registryDigest, areas: [...view.kinds].sort(common_1.compareText).map(kind => [kind, digestAfter((0, vault_1.areaIndexPath)(kind))]),
                     }) };
             const path = this.preparedPath(handle);

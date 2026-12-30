@@ -242,6 +242,35 @@ class VaultView {
         const lines = new Map([...area.text.split('\n')].map(l => [/<!-- context-entry (\{.*\}) -->$/.exec(l)?.[1] ?? '', l]));
         return [...parsed.current, ...parsed.history].map(row => ({ fields: (0, legacy_1.rowFromV2)(row, kind), rawLine: [...lines.values()].find(l => l.includes(`"id":"${row.id}"`)) ?? '' }));
     }
+    /**
+     * The area's rows checked against its record files by name, which costs one directory listing while they agree.
+     * A record the index misses is read and listed, and a row without its file is dropped.
+     */
+    inventory(kind) {
+        const indexed = this.rows(kind);
+        if (this.format !== 'v3')
+            return { rows: indexed, mismatch: false, unreadable: false };
+        const files = new Map(this.paths(kind).map(relative => [(0, common_1.nfc)(relative), relative]));
+        const rows = indexed.filter(row => files.delete((0, common_1.nfc)(row.fields.path))), ids = new Set(rows.map(row => row.fields.id));
+        const mismatch = rows.length !== indexed.length || files.size > 0;
+        let unreadable = false;
+        for (const relative of files.values()) {
+            try {
+                const row = rowOf(this.load(relative, kind), this.projections);
+                // A copy of a listed record is not a second record.
+                if (!ids.has(row.fields.id)) {
+                    rows.push(row);
+                    ids.add(row.fields.id);
+                }
+            }
+            catch (error) {
+                if (!(error instanceof common_1.WhyveError) || ['path_unsafe', 'path_escape', 'symlink_path'].includes(error.code))
+                    throw error;
+                unreadable = true;
+            }
+        }
+        return { rows, mismatch, unreadable };
+    }
     load(relative, kind) {
         const content = (0, filesystem_1.readText)(this.root, relative);
         if (this.format === 'v2')
